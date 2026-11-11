@@ -20,6 +20,7 @@ import a11yStructure from '../../extension/plugins/a11y-structure.js';
 import { VAGUE_LINK_WORDS } from '../../extension/core/link-text.js';
 import { JS_UNAVAILABLE } from '../../extension/core/coverage.js';
 import { parsePunchList } from '../../extension/core/punchlist.js';
+import { parseSitePunchList } from '../../extension/core/site-punchlist.js';
 
 const A11Y_NAMES_PAGE = `<body>
   <button type="button" class="contents-btn" style="display:contents"></button>
@@ -1422,7 +1423,18 @@ async function main() {
     assert.ok(bar.height < 64, `the app bar is one row at 390: ${JSON.stringify(bar)}`);
     assert.deepEqual(bar.visible, [true, true, true, true], `all four app bar buttons show at 390: ${JSON.stringify(bar)}`);
     assert.ok(bar.inView && Math.max(...bar.tops) - Math.min(...bar.tops) <= 2, `the app bar buttons share one row at 390: ${JSON.stringify(bar)}`);
+    // Find page types: at 390 not in the bar but in the Export menu, below its items; at full width the other way round.
+    assert.equal(await page2.locator('#find-types').isVisible(), false, 'no Find page types button in the bar at 390');
+    await page2.click('button[popovertarget="export-menu"]');
+    assert.equal(await page2.locator('#find-types-menu').isVisible(), true, 'Find page types is in the Export menu at 390');
+    assert.equal(await page2.locator('#find-types-menu').getAttribute('href'), `types.html?reading=${encodeURIComponent(id1)}`);
+    assert.equal(await page2.locator('#find-types-menu').textContent(), 'Find page types on this site');
+    await page2.keyboard.press('Escape');
     await page2.setViewportSize({ width: 1280, height: 800 });
+    assert.equal(await page2.locator('#find-types').isVisible(), true, 'the Find page types button is in the bar at full width');
+    await page2.click('button[popovertarget="export-menu"]');
+    assert.equal(await page2.locator('#find-types-menu').isVisible(), false, 'and not in the Export menu');
+    await page2.keyboard.press('Escape');
     await checkHelpEverywhere(page2, 'extension');
     const CONTRAST = ['#overview .hero .verdict', '#overview .status-strip', '#overview table.areas', '#overview .stat-label', '#overview .stat-note'];
     for (const scheme of ['light', 'dark']) {
@@ -2435,6 +2447,153 @@ async function main() {
         }
         log('punch list loop passed', `${Date.now() - tp} ms`);
       } finally {
+        await sw.evaluate(async (s) => chrome.storage.local.set({ settings: s }), saved);
+      }
+    }
+
+    // 8. The site loop: a reading of the /types/ site, Find page types, the picker's groups, Record; the site card
+    // exports a site punch list, and `hargus recheck` rechecks it through its own recorder, one page with --only and
+    // then all, as the server fixes the shared header and then the article layout. Views are off, as in 7.
+    {
+      const tt = Date.now();
+      const saved = await sw.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+      const fix = (what) => fetch(`${base}/types/__fix?fixed=${what}`, { method: 'POST' });
+      try {
+        await page2.evaluate(async (s) => {
+          const { DEFAULTS } = await import('/browser/settings.js');
+          const views = Object.fromEntries(Object.keys(DEFAULTS.capture.views).map((k) => [k, false]));
+          await chrome.storage.local.set({ settings: { ...s, capture: { ...s.capture, views, keyboardWalk: false, focusCheck: false } } });
+        }, saved);
+        const typesUrl = `${base}/types/`;
+        await page.goto(typesUrl);
+        await page.waitForLoadState('load');
+        const idT = await sw.evaluate((t) => globalThis.harplus.capture(t, { mode: 'reload' }), tabId);
+        await waitDone(idT);
+        await page2.goto(extUrl(`ui/reading.html?id=${idT}`));
+        await page2.waitForSelector('#find-types:not([hidden])');
+        const errorsBefore = errors.length;
+        await page2.click('#find-types');
+        await page2.waitForSelector('#record', { timeout: 60_000 });
+        // Discovery's request for the dead link logs its 404 in the picker's console: expected, so not a page error.
+        const others = errors.splice(errorsBefore).filter((e) => !/status of 404/.test(e));
+        errors.push(...others);
+
+        // The picker: one type of the two articles, named from their path; the section page and about as one-of-a-kind
+        // pages, unticked; the Japanese home folded into the start page; the dead link under Could not read.
+        const rowOf = (group) => page2.locator(`tr.pk-row[data-group="${group}"]`);
+        assert.equal(await rowOf('type').count(), 1, 'one page type');
+        assert.match(await rowOf('type').locator('.pk-name').textContent(), /Articles/, 'the type is named from /types/articles');
+        assert.equal((await rowOf('type').locator('.pk-n').textContent()).trim(), '2', 'the type stands for 2 pages');
+        const singles = await rowOf('single').evaluateAll((rows) => rows.map((r) => ({
+          name: r.querySelector('.pk-name').textContent, on: r.querySelector('[data-toggle]').checked,
+        })));
+        assert.ok(singles.some((s) => s.name === 'About'), `about is a one-of-a-kind page: ${JSON.stringify(singles)}`);
+        assert.ok(singles.every((s) => !s.on), `one-of-a-kind pages start unticked: ${JSON.stringify(singles)}`);
+        assert.match(await rowOf('start').locator('.pk-note').textContent(), /1 language version folded in \(\/types\/ja\)/, 'the Japanese version is folded in');
+        assert.equal(await page2.locator('.pk-unread h2').textContent(), 'Could not read (1)');
+        assert.match(await page2.locator('.pk-unread li').textContent(), /\/types\/gone.*answered 404/, 'the dead link is listed with its status');
+        assert.equal(await page2.locator('.pk-cover p').textContent(),
+          'Read 5 of 6 pages linked from the starting page. Found 1 type and 2 one-of-a-kind pages.', 'the coverage line');
+        assert.equal(await page2.locator('#suggest-names').count(), 0, 'no name suggestions without the built-in model');
+        const toRecord = Number(/^(\d+) pages? to record$/.exec(await page2.locator('.pk-bar strong').textContent())?.[1]);
+        assert.equal(toRecord, 2, 'the start page and one article to record');
+
+        // Record: the picker hands over to the library's Sets tab, where the site card follows the round.
+        await page2.click('#record');
+        await page2.waitForURL(/\/ui\/library\.html#sets$/);
+        const setId = await page2.evaluate(async (u) => (await (await import('/browser/store.js')).listSets()).find((s) => s.site?.startUrl === u)?.id, typesUrl);
+        assert.ok(setId, 'Record saved a site set');
+        for (const until = Date.now() + 300_000; ;) {
+          const s = await page2.evaluate(async (x) => (await import('/browser/store.js')).getSet(x), setId);
+          const { running } = await page2.evaluate(() => chrome.runtime.sendMessage({ type: 'harplus:set-status' }));
+          const rd = s?.rounds.at(-1);
+          if (rd && rd.state !== 'running' && running == null) {
+            assert.equal(rd.readings.filter((e) => e.state === 'done' && e.id).length, toRecord, `every picked page recorded: ${JSON.stringify(rd.readings)}`);
+            break;
+          }
+          if (Date.now() > until) throw new Error(`site round not done after 300 s: ${JSON.stringify(rd?.readings)}`);
+          await new Promise((res) => setTimeout(res, 500));
+        }
+        await page2.goto(extUrl('ui/library.html#sets'));
+        const card = page2.locator('.site-card', { has: page2.locator(`[data-site-punchlist="${setId}"]`) });
+        await card.waitFor();
+        assert.match(await card.locator('.meta').textContent(), new RegExp(`^1 page type · ${toRecord} pages recorded ·`), 'the site card counts the type and the recorded pages');
+
+        // The site card's export: a site punch list that reads back, the header's image site-wide, the faint text
+        // under the article only.
+        const [dlS] = await Promise.all([page2.waitForEvent('download'), page2.click(`[data-site-punchlist="${setId}"]`)]);
+        assert.match(dlS.suggestedFilename(), /\.site\.punchlist\.md$/);
+        const sitePath = join(OUT, dlS.suggestedFilename());
+        await dlS.saveAs(sitePath);
+        const siteMd = readFileSync(sitePath, 'utf8');
+        const siteList = parseSitePunchList(siteMd);
+        assert.ok(siteList, 'the site punch list ends with its block');
+        assert.match(siteMd, /^## Site-wide$/m, 'the list has a Site-wide section');
+        for (const path of ['/types', '/types/articles/one']) assert.ok(siteMd.includes(`Recorded page: \`${path}\``), `a section for ${path}`);
+        const { meta } = siteList;
+        // The device's own screenshot counts as its view; every other view stays off, as in the start reading.
+        assert.deepEqual(Object.keys(meta.settings.views).filter((k) => meta.settings.views[k] && k !== 'desktop'), [], 'the round recorded with the start reading\'s views (off)');
+        const isAlt = (e) => /\balt\b/i.test(`${e.item.rule} ${e.item.title}`);
+        const altIds = Object.keys(meta.site).filter((id) => isAlt(meta.site[id]));
+        assert.ok(altIds.length > 0, `a site-wide item for the image without alt: ${Object.values(meta.site).map((e) => `${e.item.plugin}/${e.item.rule}`).join(', ')}`);
+        for (const id of altIds) assert.deepEqual(Object.keys(meta.site[id].pages).sort(), ['/types', '/types/articles/one'], `${id} is on both pages`);
+        const contrast = Object.values(meta.items).filter((e) => e.item.plugin === 'contrast');
+        assert.ok(contrast.length > 0, 'an item for the faint text');
+        assert.deepEqual([...new Set(contrast.map((e) => e.page))], ['/types/articles/one'], 'the faint text is under the article only');
+        assert.ok(!Object.values(meta.site).some((e) => e.item.plugin === 'contrast'), 'the faint text is not site-wide');
+
+        // `hargus recheck` on the site list: the real recorder, one browser, every page (or --only one).
+        const hargus = (...args) => new Promise((res) => {
+          execFile(process.execPath, [CLI, ...args], { timeout: 900_000 }, (err, stdout, stderr) => res({ code: err ? err.code : 0, stdout, stderr }));
+        });
+        const settingsPath = join(OUT, 'types.settings.json');
+        await writeFile(settingsPath, JSON.stringify({ plugins: saved.plugins }));
+        let n = 0;
+        const recheck = async (from, ...more) => {
+          const to = join(OUT, `types.recheck-${++n}.site.punchlist.md`);
+          const r = await hargus('recheck', from, '--url', base, '--out', to, '--settings', settingsPath, ...more);
+          assert.ok(r.code === 0 || r.code === 1, `recheck ran: exit ${r.code}\n${r.stderr}`);
+          const back = parseSitePunchList(readFileSync(to, 'utf8'));
+          assert.ok(back, `the rechecked list keeps its block: ${to}`);
+          log('site recheck:', r.stdout.trim(), `(exit ${r.code})`);
+          return { ...r, to, md: readFileSync(to, 'utf8'), site: (id) => back.meta.site[id]?.pages };
+        };
+        const checkedPages = (r) => r.stderr.split('\n').filter((l) => l.startsWith('✓ ')).map((l) => l.slice(2));
+        const r1 = await recheck(sitePath);
+        assert.equal(r1.code, 1, 'unchanged site: items still there, exit 1');
+        assert.deepEqual(checkedPages(r1), ['/types', '/types/articles/one'], `every page checked: ${r1.stderr}`);
+        assert.match(r1.stdout, / 0 fixed, /, 'unchanged site: nothing fixed');
+        assert.match(r1.stdout, /; 0 new$/m, 'unchanged site: nothing new');
+        for (const id of altIds) assert.deepEqual(Object.values(r1.site(id)).map((s) => s.status), ['still', 'still'], `${id} still on both pages`);
+
+        // The shared header is fixed. --only rechecks one page: the site-wide item is fixed there but not overall.
+        await fix('header');
+        const r2 = await recheck(r1.to, '--only', '/types/articles/one');
+        assert.deepEqual(checkedPages(r2), ['/types/articles/one'], `--only checks one page: ${r2.stderr}`);
+        assert.equal(r2.code, 1, '--only: the site-wide item is still on the page not rechecked');
+        assert.match(r2.stdout, /rechecked 1 of 2 pages/);
+        for (const id of altIds) {
+          assert.equal(r2.site(id)['/types/articles/one'].status, 'fixed', `${id} fixed on the rechecked page`);
+          assert.equal(r2.site(id)['/types'].status, 'still', `${id} keeps its mark on the page not rechecked`);
+          assert.match(r2.md, new RegExp(`^- \\[ \\] .*\`${id}\``, 'm'), `${id} is not ticked after --only`);
+        }
+        const r3 = await recheck(r2.to);
+        for (const id of altIds) {
+          assert.deepEqual(Object.values(r3.site(id)).map((s) => s.status), ['fixed', 'fixed'], `${id} fixed on every page`);
+          assert.match(r3.md, new RegExp(`^- \\[x\\] .*\`${id}\``, 'm'), `${id} is ticked once every page is fixed`);
+        }
+        assert.match(r3.md, /Seen on:\*\* Fixed on all 2 pages/, 'the Seen on line says fixed on all pages');
+        assert.equal(r3.code, 1, 'the faint text is still there');
+
+        // The article layout is fixed too: nothing is left but what can only be verified after deploy.
+        await fix('header,article');
+        const r4 = await recheck(r3.to);
+        assert.match(r4.stdout, / 0 still there, /, `nothing still there: ${r4.stdout}`);
+        assert.match(r4.stdout, /; 0 new$/m, 'nothing new');
+        assert.equal(r4.code, 0, 'a local recheck with only Deploy items left exits 0');
+        log('site loop passed', `${Date.now() - tt} ms`);
+      } finally {
+        await fix('');
         await sw.evaluate(async (s) => chrome.storage.local.set({ settings: s }), saved);
       }
     }

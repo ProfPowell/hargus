@@ -43,8 +43,68 @@ header{background:hsl(${s.hue} 55% 32%);color:#fff;padding:32px 24px}main{paddin
 ${s.busyMs ? `<script>for (const end = Date.now() + ${s.busyMs}; Date.now() < end;);</script>` : ''}</body></html>`;
 }
 
+// A small site for Find page types, at /types/: a home page, two articles of one layout, the section page that lists
+// them, an about page, a Japanese version of home and a dead link. The shared header has an image without alt on every
+// page and a link that answers 404; the article layout has a faint paragraph. `fixed` (a set of 'header', 'article')
+// removes them: the header's image gains alt and the dead link goes, the faint paragraph gets a readable colour.
+const TYPES_SITE = 'Typeset Journal';
+const PROSE = 'Every issue follows one story. It starts with a first sketch and ends on the printed page. The people who set the type add their notes. So do the people who ran the press. ';
+
+// Apart from those defects the pages are clean (head tags, favicon, hreflang, skip link, print and font-size rules), so
+// once both are fixed a recheck finds nothing left but what a local server cannot show (Deploy items).
+function typesPage(path, fixed, origin) {
+  const words = (n) => PROSE.repeat(n).trim();
+  const header = `<header><img src="/img/hero.svg?types=logo" width="120" height="40"${fixed.has('header') ? ` alt="${TYPES_SITE}"` : ''}>
+<nav><a href="/types/">Home</a> <a href="/types/articles">Articles</a> <a href="/types/articles/one">The first proof</a> <a href="/types/articles/two">Setting by hand</a> <a href="/types/about">About</a> <a href="/types/ja">日本語</a>${fixed.has('header') ? '' : ' <a href="/types/gone">Archive</a>'}</nav></header>`;
+  const faint = fixed.has('article') ? '' : ' style="color:#c8c8c8"';
+  const home = (h1) => `<div class="home-hero"><h1>${h1}</h1><div class="home-intro"><p>${words(1)}</p></div></div>
+<section class="home-news"><h2>Latest</h2><div class="home-card"><p>${words(1)}</p></div></section>
+<section class="home-links"><h2>Read on</h2><ul class="home-list"><li>Two articles on setting type</li><li>Who we are</li></ul></section>`;
+  const article = (h1) => `<article class="post"><h1>${h1}</h1><div class="post-meta"><p>Filed under printing.</p></div>
+<div class="post-body">${['Sketch', 'Proof', 'Press', 'Bind', 'Post'].map((h) => `<h2>${h}</h2><p>${words(1)}</p><p>${words(1)}</p>`).join('')}<p${faint}>Corrections to this article are noted at the end of the issue.</p></div>
+<aside class="post-aside"><div class="post-tags"><p>Type, presses, ink.</p></div></aside></article>`;
+  const pages = {
+    '/types': { lang: 'en', title: TYPES_SITE, main: home(TYPES_SITE) },
+    '/types/ja': { lang: 'ja', title: `タイプセット・ジャーナル | ${TYPES_SITE}`, main: home('タイプセット・ジャーナル') },
+    '/types/articles/one': { lang: 'en', title: `The first proof | ${TYPES_SITE}`, main: article('The first proof') },
+    '/types/articles/two': { lang: 'en', title: `Setting by hand | ${TYPES_SITE}`, main: article('Setting by hand') },
+    '/types/articles': {
+      lang: 'en', title: `Articles | ${TYPES_SITE}`,
+      main: `<section class="index"><div class="index-head"><h1>Articles</h1><p>Everything we have published.</p></div>
+<ul class="index-list"><li><a href="/types/articles/one">The first proof: how a page of the journal is checked before printing</a></li>
+<li><a href="/types/articles/two">Setting by hand: the case, the stick and the galley, one line at a time</a></li>
+<li><a href="/types/about">About the journal, the people who write it and the press that prints it</a></li></ul>
+<div class="index-pager"><p>Page 1 of 1</p></div><div class="index-foot"><p>New articles appear monthly.</p></div></section>`,
+    },
+    '/types/about': {
+      lang: 'en', title: `About | ${TYPES_SITE}`,
+      main: `<div class="about-story"><h1>About</h1><p>${words(2)}</p></div><section class="about-team"><h2>The team</h2><div class="about-people"><p>Three editors and one printer.</p></div></section>
+<div class="about-contact"><h2>Write to us</h2><p>Letters reach us at the print shop on the corner.</p></div><div class="about-map"><p>Open on weekdays.</p></div>`,
+    },
+  };
+  const p = pages[path];
+  if (!p) return null;
+  const self = `${origin}${path === '/types' ? '/types/' : path}`;
+  const desc = `${p.title}: a small test site for finding page types.`;
+  return `<!doctype html>
+<html lang="${p.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${p.title}</title><meta name="description" content="${desc}"><link rel="canonical" href="${self}">
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<meta property="og:title" content="${p.title}"><meta property="og:description" content="${desc}"><meta property="og:image" content="${origin}/img/big.jpg">
+<meta property="og:url" content="${self}"><meta property="og:type" content="website"><meta property="og:site_name" content="${TYPES_SITE}"><meta name="twitter:card" content="summary_large_image">
+${path === '/types' || path === '/types/ja' ? `<link rel="alternate" hreflang="en" href="${origin}/types/"><link rel="alternate" hreflang="ja" href="${origin}/types/ja">` : ''}
+<style>body{margin:0;font:100%/1.5 system-ui,sans-serif;background:#fff;color:#1a1a1a}header{padding:16px 24px;background:#f2f2f2}
+nav a{color:#0b4f8a;margin-right:12px}main{padding:24px;max-width:36rem}footer{padding:16px 24px;background:#f2f2f2}
+.skip{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.skip:focus{width:auto;height:auto;clip-path:none;background:#fff;padding:8px}
+@media print{header,nav,footer,.skip{display:none}}</style></head>
+<body><a class="skip" href="#main">Skip to content</a>${header}
+<main id="main">${p.main}</main>
+<footer><p>${TYPES_SITE}, printed monthly.</p></footer></body></html>`;
+}
+
 export function startServer(port = 0) {
   const compare = { after: false };
+  const types = { fixed: new Set() }; // the /types/ site's fixes, switched by POST /types/__fix?fixed=header,article
   const hits = []; // [{ path, search, at, cache }] for the document, the frame's image and the streamed video, so tests can order them
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -64,9 +124,25 @@ export function startServer(port = 0) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
       return res.end(comparePage(name, compare.after));
     }
+    if (path === '/types/__fix' && req.method === 'POST') {
+      types.fixed = new Set((url.searchParams.get('fixed') || '').split(',').filter(Boolean));
+      res.writeHead(204);
+      return res.end();
+    }
+    if (path === '/types' || path.startsWith('/types/')) {
+      // A ?fixed= flag on the URL adds to what the server was switched to.
+      const fixed = new Set([...types.fixed, ...(url.searchParams.get('fixed') || '').split(',').filter(Boolean)]);
+      const page = typesPage(path.replace(/\/+$/, ''), fixed, `http://${req.headers.host}`);
+      res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end(page || '<!doctype html><title>Not found</title><h1>404</h1>');
+    }
     // Mock validators (so the e2e run exercises the extension's POSTs without the internet).
     if (path.startsWith('/__mock/nu/')) {
+      let html = '';
+      for await (const chunk of req) html += chunk;
       res.writeHead(200, { 'content-type': 'application/json' });
+      // The /types/ site's pages are valid: its punch list loop can end with nothing left to fix.
+      if (html.includes('a small test site for finding page types')) return res.end('{ "messages": [] }');
       return res.end(JSON.stringify({ messages: [{ type: 'error', lastLine: 12, firstColumn: 3, message: 'Duplicate ID “dup”.', extract: '<span id="dup">' }, { type: 'error', lastLine: 12, message: 'Bad value “” for attribute “id” on element “div”: An ID must not be the empty string.' }] }));
     }
     if (path.startsWith('/__mock/greencheck/')) {
@@ -76,6 +152,8 @@ export function startServer(port = 0) {
     if (path.startsWith('/__mock/css')) {
       let body = '';
       for await (const chunk of req) body += chunk;
+      // The /types/ site's CSS is valid, as its HTML is (it has no stylesheet file, so the validator is given the page URL).
+      if (/\/types\b/.test(url.searchParams.get('uri') || '')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{ "cssvalidation": { "uri": "x", "validity": true, "result": { "errorcount": 0, "warningcount": 0 }, "errors": [], "warnings": [] } }'); }
       const ok = /multipart\/form-data/.test(req.headers['content-type'] || '') && body.includes('name="text"');
       // Deliberate delay: analysis cannot finish before this lookup returns, so a reading
       // stays 'pending' for at least 1.5 s after capture() resolves. The e2e "saved before
@@ -134,6 +212,7 @@ export function startServer(port = 0) {
     port: server.address().port,
     hits,
     compare,
+    types,
     close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
   })));
 }

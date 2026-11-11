@@ -72,13 +72,13 @@ test('setCardHtml: the recording set shows its progress line; others leave it em
 const siteSet = (rounds = []) => ({
   id: 'w1', name: 'a.com', kind: 'site', urls: ['https://a.com/', 'https://a.com/news'], rounds,
   site: { startUrl: 'https://a.com/', coverage: { read: 2, linked: 2, further: 0 }, pages: [
-    { url: 'https://a.com/', path: '/', name: 'Home', kind: 'section', typeId: 't0', stands: [], start: true },
+    { url: 'https://a.com/', path: '/', name: 'Home', kind: 'section', typeId: null, stands: [], start: true },
     { url: 'https://a.com/news', path: '/news', name: 'News <b>', kind: null, typeId: 't1', stands: [] }] },
 });
 
 test('siteCardHtml: counts, pages with kind pills, no compare link, no punch list yet', () => {
   const out = String(siteCardHtml(siteSet()));
-  assert.match(out, /2 page types · 0 pages recorded · not recorded yet/);
+  assert.match(out, /1 page type · 0 pages recorded · not recorded yet/, 'the start page is not a type');
   assert.match(out, /<span class="kind-pill kind-section">section page<\/span>/);
   assert.match(out, /<span class="kind-pill kind-none">unclear<\/span>/);
   assert.match(out, /News &lt;b&gt;/);
@@ -92,10 +92,19 @@ test('siteCardHtml: a done page links its reading, a failed one shows its error,
   const round = { at: Date.UTC(2026, 9, 31), state: 'done', readings: [
     { url: 'https://a.com/', state: 'done', id: 'r1', error: null }, { url: 'https://a.com/news', state: 'failed', id: null, error: 'timed out' }] };
   const out = String(siteCardHtml(siteSet([round])));
-  assert.match(out, /2 page types · 1 pages recorded · last /);
+  assert.match(out, /1 page type · 1 page recorded · last /);
   assert.match(out, /href="reading\.html\?id=r1"/);
   assert.match(out, /failed: timed out/);
   assert.doesNotMatch(out, /data-site-punchlist="w1"[^>]*(disabled|aria-disabled)/);
+});
+
+test('siteCardHtml: page types are the distinct type ids, two examples of one type count once', () => {
+  const page = (url, typeId) => ({ url, path: new URL(url).pathname, name: url, kind: 'content', typeId, stands: [] });
+  const set = siteSet();
+  const pages = [set.site.pages[0], page('https://a.com/b1', 'blog'), page('https://a.com/b2', 'blog'), page('https://a.com/s', 'shop'),
+    page('https://a.com/n', 'news'), page('https://a.com/about', null)];
+  const round = { at: 1, state: 'done', readings: [{ url: 'https://a.com/b1', state: 'done', id: 'r1' }] };
+  assert.match(String(siteCardHtml({ ...set, site: { ...set.site, pages }, rounds: [round] })), /3 page types · 1 page recorded · /);
 });
 
 test('reading card: a site set chip links to the library, a compare set chip to compare', () => {

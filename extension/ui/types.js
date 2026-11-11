@@ -6,7 +6,7 @@ import { discover, GAP_MS } from '../core/discover.js';
 import { groupPages } from '../core/page-types.js';
 import { newSiteSet } from '../core/sets.js';
 import {
-  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, readStart,
+  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, readStart, siteSettings,
 } from '../core/picks.js';
 import { suggestNames } from '../core/type-names.js';
 import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, coverageText, settingsLine, rowLabels } from './types-view.js';
@@ -149,7 +149,7 @@ async function main() {
   const reason = blockedReason(discovery, grouping);
   if (reason) { showBlocked(reason); return; }
   canSuggest = await modelMayExist();
-  state = { host, startUrl, capture: hp.capture || {}, discovery, grouping, picks: initialPicks(grouping), shownSingles: SINGLES_SHOWN };
+  state = { host, startUrl, capture: siteSettings(reading), discovery, grouping, picks: initialPicks(grouping), shownSingles: SINGLES_SHOWN };
   renderPicker({ focus: '.pk-title' });
 }
 

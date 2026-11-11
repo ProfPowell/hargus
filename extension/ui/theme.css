@@ -177,10 +177,12 @@ body { font-family: var(--font-sans); font-size: 13px; }
   .appbar .actions { margin-inline-start: auto; display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
   /* The " analysis" suffix joins the label's text run, so the button's flex gap doesn't widen its space. */
   .appbar .long { display: contents; }
-  /* A phone: the hero already shows the title; compact buttons so Re-run, Help, Export and Delete share a row. */
+  /* A phone: the hero already shows the title; compact buttons so Re-run, Help, Export and Delete share a row. Find
+     page types moves from the bar into the Export menu, below a divider. */
   @media (max-width: 560px) {
     .appbar { padding-inline: 0.75rem; gap: 0.5rem; }
-    .appbar-title, .appbar .long { display: none; }
+    .appbar-title, .appbar .long, .appbar #find-types { display: none; }
+    .menu a.menu-phone { display: block; }
     .appbar .actions { gap: 0.3rem; flex-wrap: nowrap; }
     .appbar .actions .btn { padding: 0.35rem 0.5rem; min-height: 24px; }
   }
@@ -319,6 +321,9 @@ body { font-family: var(--font-sans); font-size: 13px; }
   .menu .menu-note { padding: 0 0.6rem 0.3rem; color: var(--ink); font-size: 0.85em; }
   .menu button[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
   .menu button:hover { background: var(--surface-sunk); }
+  /* An item shown only at phone width (see the app bar), set apart from the items above by a divider. */
+  .menu .menu-phone { display: none; margin-top: 0.2rem; border-top: 1px solid var(--line); padding: 0.65rem 0.6rem 0.45rem; color: var(--ink); text-decoration: none; border-radius: 0 0 4px 4px; }
+  .menu .menu-phone:hover { background: var(--surface-sunk); }
 
   @keyframes pulse { to { opacity: 0.3; } }
 

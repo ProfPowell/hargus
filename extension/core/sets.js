@@ -40,8 +40,8 @@ export function newSet({ name, urls, settings }, now = Date.now()) {
 
 /**
  * A new empty set of one site's picked pages (see Find page types). `pages` are SitePage rows; the start page
- * goes first in `urls`. `settings.views` is the starting reading's capture.views, kept whole so a round records
- * the examples with the same views. No cap on pages.
+ * goes first in `urls`. `settings.views` is the starting reading's view options (siteSettings in picks.js), kept
+ * whole so a round records the examples with the same views. No cap on pages.
  */
 export function newSiteSet({ name, startUrl, settings, pages, coverage }, now = Date.now()) {
   const ordered = [...pages.filter((p) => p.start), ...pages.filter((p) => !p.start)];

@@ -2,6 +2,7 @@
 // Pure; every function returns new objects, and a change it refuses returns the picks it was given.
 
 import { mainEntry, resourceType, bodyText } from './har-util.js';
+import { captureSettings } from './punchlist.js';
 
 export const NAME_MAX = 80;
 const SECONDS_PER_PAGE = 20;
@@ -79,6 +80,13 @@ export function pagesToRecord(picks) {
 
 /** Minutes a round of `count` pages takes at about 20 seconds a page per run; at least 1. */
 export const estimateMinutes = (count, runs) => Math.max(1, Math.round(count * SECONDS_PER_PAGE * runs / 60));
+
+/**
+ * The settings a site set records its pages with: the starting reading's device, throttling, cache, runs, coverage and
+ * views as capture options ({ [view]: boolean }). The reading's own `capture.views` holds view results, keyed only by
+ * the views it measured; passed to capture as options it would turn every other view on.
+ */
+export const siteSettings = (reading) => captureSettings(reading);
 
 /** The starting page's HTML as the reading holds it (its main document's body), or null when it has none. */
 export function startHtml(reading) {

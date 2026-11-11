@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, estimateMinutes, startHtml, readStart,
+  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, estimateMinutes, startHtml, readStart, siteSettings,
 } from '../extension/core/picks.js';
 
 const u = (p) => `https://s.test${p}`;
@@ -107,4 +107,18 @@ test('readStart: the held copy needs no fetch; a fetched start page waits the ga
   assert.deepEqual(log, [`fetch ${u('/')}`, 'sleep 500']);
   const failing = async () => { throw new Error('offline'); };
   assert.equal(await readStart({ reading: empty, startUrl: u('/'), fetchStart: failing, sleep, gapMs: 500 }), null);
+});
+
+test('siteSettings: a site round records with the start reading\'s view options, not its view results', () => {
+  const reading = (capture) => ({ log: { entries: [], _harplus: { capture, screenshots: [] } } });
+  // Views turned off: the reading holds no view results, which a round must not read as "every view".
+  const off = siteSettings(reading({ device: 'desktop', throttle: 'none', views: {}, viewsSkipped: [{ view: 'dark', reason: 'disabled' }] }));
+  assert.ok(Object.keys(off.views).length > 5, 'a boolean for every view option');
+  assert.deepEqual(Object.entries(off.views).filter(([, on]) => on), [], 'no view on');
+  assert.equal(off.device, 'desktop');
+  assert.equal(off.runs, 1);
+  // A measured view stays on, the rest off.
+  const dark = siteSettings(reading({ device: 'mobile', views: { dark: { measured: true } } }));
+  assert.deepEqual(Object.entries(dark.views).filter(([, on]) => on).map(([k]) => k), ['dark']);
+  assert.equal(dark.device, 'mobile');
 });

@@ -1,10 +1,12 @@
 // Screens for a design review: loads the unpacked extension into Chromium (Playwright), takes a reading of each URL,
 // and captures every screen of the tool — popup, progress, each report pane, library, options — and its exports,
 // light and dark, wide and narrow, then the compare page from local test pages. Rerun after a redesign to compare.
-// Usage: node scripts/screens.mjs [--out <dir>] [--runs 1|3|5] [--compare-only | --punchlist-only] [url …]   (default: SITES below; the first site gets the full set)
+// Usage: node scripts/screens.mjs [--out <dir>] [--runs 1|3|5] [--compare-only | --punchlist-only | --types-only] [url …]   (default: SITES below; the first site gets the full set)
 // --compare-only: only the compare shots, from local test pages (numbered from 01; for checking the compare page quickly).
 // --punchlist-only: only the Export menu with the punch list entry, from a local test page, added to the set already in
 //   the output folder (numbered after its last shot, replacing an earlier one; manifest.json updated, nothing removed).
+// --types-only: only the Find page types picker and the library's site card (dark theme), from the local /types/ site,
+//   added to the set already in the output folder as --punchlist-only does.
 // Output: *.png, manifest.json (file → what it shows), export-print.pdf and brief.md, all in screens/ — or in <dir> with --out (resolved from the working directory).
 // Default run: screens/OVERVIEW.md is written by hand and kept; everything else in screens/ is replaced.
 // With --out: only the files this script generates (*.png, manifest.json, export-print.pdf, brief.md) are removed from <dir>; directories and other files are never touched.
@@ -27,7 +29,8 @@ const RUNS = runsAt === -1 ? 1 : Number(ARGS[runsAt + 1]);
 if (![1, 3, 5].includes(RUNS)) throw new Error('--runs must be 1, 3 or 5');
 const COMPARE_ONLY = ARGS.includes('--compare-only');
 const PUNCH_ONLY = ARGS.includes('--punchlist-only');
-if (COMPARE_ONLY && PUNCH_ONLY) throw new Error('--compare-only and --punchlist-only do not go together');
+const TYPES_ONLY = ARGS.includes('--types-only');
+if ([COMPARE_ONLY, PUNCH_ONLY, TYPES_ONLY].filter(Boolean).length > 1) throw new Error('--compare-only, --punchlist-only and --types-only do not go together');
 const OUT = outAt === -1 ? resolve(here, '../screens') : resolve(process.cwd(), ARGS[outAt + 1]);
 
 const SITES = [
@@ -221,16 +224,76 @@ async function punchListShot(context, ext, sw) {
   }
 }
 
+/**
+ * Find page types on the local /types/ site, dark theme: the picker after discovery, then the library's site card once
+ * the picked pages are recorded. Views are off so the readings are quick.
+ */
+async function typesShots(context, ext, sw) {
+  const site = await startServer();
+  try {
+    const p = await context.newPage();
+    await p.setViewportSize(WIDE);
+    await p.goto(ext('ui/library.html'));
+    await p.evaluate(async () => {
+      const { DEFAULTS } = await import('/browser/settings.js');
+      const { settings = {} } = await chrome.storage.local.get('settings');
+      const views = Object.fromEntries(Object.keys(DEFAULTS.capture.views).map((k) => [k, false]));
+      await chrome.storage.local.set({ settings: { ...settings, capture: { ...(settings.capture || {}), views, keyboardWalk: false, focusCheck: false } } });
+    });
+    const page = await context.newPage();
+    const url = `http://127.0.0.1:${site.port}/types/`;
+    await page.goto(url);
+    await page.waitForLoadState('load');
+    const tabId = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, page.url());
+    if (!tabId) throw new Error(`no tab for ${url}`);
+    const id = await sw.evaluate((t) => globalThis.harplus.capture(t, { mode: 'reload' }), tabId);
+    for (const start = Date.now(); ;) {
+      const r = await p.evaluate(async (rid) => (await import('/browser/store.js')).getReading(rid), id);
+      if (r?.log._harplus.analysis === 'done') break;
+      if (Date.now() - start > 300_000) throw new Error(`${url}: analysis not done after 300 s`);
+      await pause(500);
+    }
+    for (const pg of context.pages()) if (pg !== p && pg.url().includes('/ui/reading.html')) await pg.close().catch(() => {});
+    await page.close();
+    await p.emulateMedia({ colorScheme: 'dark' });
+    await p.goto(ext(`ui/types.html?reading=${id}`));
+    await p.waitForSelector('#record', { timeout: 60_000 });
+    await p.evaluate(() => document.activeElement?.blur());
+    await pause(400);
+    await shot(p, 'find-types-picker', 'Find page types, dark theme: coverage line, the starting page with its language version folded in, one type (two articles, one example), the one-of-a-kind pages unticked, Could not read, and the bar with the pages to record', { full: true, theme: 'dark' });
+    await p.click('#record');
+    await p.waitForURL(/library\.html#sets$/);
+    for (const start = Date.now(); ;) {
+      await pause(1000);
+      const { running } = await p.evaluate(() => chrome.runtime.sendMessage({ type: 'harplus:set-status' }));
+      const set = await p.evaluate(async (u) => (await (await import('/browser/store.js')).listSets()).find((s) => s.site?.startUrl === u), url);
+      const last = set?.rounds.at(-1);
+      if (last && last.state !== 'running' && running == null) break;
+      if (Date.now() - start > 600_000) throw new Error('the site round did not finish in 10 minutes');
+    }
+    for (const pg of context.pages()) if (pg !== p && pg.url().includes('/ui/reading.html')) await pg.close().catch(() => {});
+    await p.goto(ext('ui/library.html#sets'));
+    await p.waitForSelector('.site-card');
+    await pause(400);
+    await shot(p, 'site-card', 'Readings library, Sets tab, dark theme: the site card for the recorded pages (kind pills, page links), with Site punch list, Record again and Delete', { theme: 'dark' });
+    await p.close();
+  } finally {
+    await site.close();
+  }
+}
+
 async function main() {
   const urls = ARGS.filter((a, i) => !a.startsWith('--') && !(outAt !== -1 && i === outAt + 1) && !(runsAt !== -1 && i === runsAt + 1));
-  const sites = COMPARE_ONLY || PUNCH_ONLY ? [] : urls.length ? urls : SITES;
+  const sites = COMPARE_ONLY || PUNCH_ONLY || TYPES_ONLY ? [] : urls.length ? urls : SITES;
   const { chromium } = await loadPlaywright();
   await mkdir(OUT, { recursive: true });
-  // --punchlist-only adds to the set already there: keep it, number after its last shot, drop an earlier punch list shot.
+  // --punchlist-only and --types-only add to the set already there: keep it, number after its last shot, drop an
+  // earlier copy of their own shots.
   let kept = [];
-  if (PUNCH_ONLY) {
+  if (PUNCH_ONLY || TYPES_ONLY) {
     try { kept = JSON.parse(await readFile(join(OUT, 'manifest.json'), 'utf8')); } catch { kept = []; }
-    const old = kept.filter((m) => /^\d+-export-punchlist\.png$/.test(m.file));
+    const own = PUNCH_ONLY ? /^\d+-export-punchlist\.png$/ : /^\d+-(find-types-picker|site-card)\.png$/;
+    const old = kept.filter((m) => own.test(m.file));
     for (const m of old) await rm(join(OUT, m.file), { force: true });
     kept = kept.filter((m) => !old.includes(m));
     seq = Math.max(0, ...kept.map((m) => Number(/^(\d+)-/.exec(m.file)?.[1]) || 0));
@@ -451,7 +514,7 @@ async function main() {
       await r.close();
     }
 
-    if (!COMPARE_ONLY && !PUNCH_ONLY) {
+    if (!COMPARE_ONLY && !PUNCH_ONLY && !TYPES_ONLY) {
       const lib = await context.newPage();
       await lib.setViewportSize(WIDE);
       await lib.goto(ext('ui/library.html'));
@@ -468,8 +531,9 @@ async function main() {
       await shot(lib, 'options-full', 'Options page, whole length: capture settings and every plugin’s options', { full: true });
       await lib.close();
     }
-    if (!PUNCH_ONLY) await compareShots(context, ext);
-    await punchListShot(context, ext, sw);
+    if (!PUNCH_ONLY && !TYPES_ONLY) await compareShots(context, ext);
+    if (!TYPES_ONLY) await punchListShot(context, ext, sw);
+    if (TYPES_ONLY || (!COMPARE_ONLY && !PUNCH_ONLY)) await typesShots(context, ext, sw);
   } finally {
     await context.close();
     await rm(profile, { recursive: true, force: true });

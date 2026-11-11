@@ -59,9 +59,11 @@ export function siteCardHtml(set, { running = false } = {}) {
   const entries = new Map((lastRound?.readings || []).map((e) => [e.url, e]));
   const pages = set.site?.pages || [];
   const done = (lastRound?.readings || []).filter((e) => e.state === 'done' && e.id).length;
+  const types = new Set(pages.map((p) => p.typeId).filter((t) => t != null)).size;
+  const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   return html`<article class="set-card site-card">
     <h3>${set.name}</h3>
-    <div class="meta">${pages.length} page types · ${done} pages recorded · ${lastRound ? `last ${new Date(lastRound.at).toLocaleDateString()}` : 'not recorded yet'}</div>
+    <div class="meta">${count(types, 'page type')} · ${count(done, 'page')} recorded · ${lastRound ? `last ${new Date(lastRound.at).toLocaleDateString()}` : 'not recorded yet'}</div>
     <div class="set-progress" data-progress="${set.id}">${running ? progressLine(lastRound, 'page') : ''}</div>
     <ul class="site-pages">${pages.map((p) => {
       const e = entries.get(p.url);

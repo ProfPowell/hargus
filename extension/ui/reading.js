@@ -521,9 +521,11 @@ function render() {
   const t = hp().target || {};
   document.title = `${t.title || t.host || 'Reading'} — HARgus`;
   $('#appbar-title').textContent = [t.title || t.host, t.host, hp().capturedAt && new Date(hp().capturedAt).toLocaleDateString()].filter(Boolean).join(' · ');
-  const findTypes = $('#find-types');
-  findTypes.hidden = hp().capture?.mode === 'record';
-  findTypes.href = `types.html?reading=${encodeURIComponent(id)}`;
+  // Find page types: the app bar button, or at phone width its item in the Export menu.
+  for (const findTypes of [$('#find-types'), $('#find-types-menu')]) {
+    findTypes.hidden = hp().capture?.mode === 'record';
+    findTypes.href = `types.html?reading=${encodeURIComponent(id)}`;
+  }
   const punch = $('#export-punchlist'), why = $('#export-punchlist-why'), blocker = punchListBlocker(reading);
   punch.setAttribute('aria-disabled', String(!!blocker));
   if (blocker) punch.setAttribute('aria-describedby', 'export-punchlist-why'); else punch.removeAttribute('aria-describedby');
