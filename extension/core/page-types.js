@@ -1,5 +1,5 @@
 // Page types for one site: pages whose layout skeletons are alike form a type, the rest are one-of-a-kind pages.
-// Grouping uses the skeleton alone; kind, names and the start page's language versions are read around it. Every
+// Grouping uses the skeleton (or the outline, for pages without class names) alone; kind, names and the start page's language versions are read around it. Every
 // step sorts by path first, so the same pages in any order give the same result.
 
 import { isShell } from './page-signals.js';
@@ -18,6 +18,14 @@ export function similarity(a, b) {
   for (const t of A) if (B.has(t)) shared++;
   const union = A.size + B.size - shared;
   return union ? shared / union : 0;
+}
+
+// Pages with almost no class names are compared by their structural outline instead of their class skeleton.
+const SPARSE_CLASSES = 5;
+
+export function pageSimilarity(a, b) {
+  if (a.skeleton.length < SPARSE_CLASSES && b.skeleton.length < SPARSE_CLASSES) return similarity(a.outline ?? [], b.outline ?? []);
+  return similarity(a.skeleton, b.skeleton);
 }
 
 function byPath(a, b) {
@@ -81,7 +89,7 @@ function exampleOf(members) {
   let best = null;
   for (const p of members) {
     const others = members.filter((q) => q !== p);
-    const mean = others.length ? others.reduce((n, q) => n + similarity(p.skeleton, q.skeleton), 0) / others.length : 0;
+    const mean = others.length ? others.reduce((n, q) => n + pageSimilarity(p, q), 0) / others.length : 0;
     if (!best || mean > best.mean || (mean === best.mean && (p.path.length < best.p.path.length
       || (p.path.length === best.p.path.length && p.path < best.p.path)))) best = { p, mean };
   }
@@ -115,7 +123,7 @@ function groupsOf(pages, find) {
 
 // Single-link at THRESHOLD, then types that link at TYPE_THRESHOLD join each other.
 function cluster(pages) {
-  const sim = pages.map((a) => pages.map((b) => similarity(a.skeleton, b.skeleton)));
+  const sim = pages.map((a) => pages.map((b) => pageSimilarity(a, b)));
   const pass1 = unionFind(pages.length);
   for (let i = 0; i < pages.length; i++) {
     for (let j = i + 1; j < pages.length; j++) if (sim[i][j] >= THRESHOLD) pass1.join(i, j);
@@ -139,7 +147,7 @@ export function groupPages(pages, { start }) {
   const rest = sorted.filter((p) => p !== home && urlKey(p.url) !== startKey);
 
   const hreflang = new Set((home.hreflang || []).map(urlKey));
-  const isLanguageVersion = (p) => similarity(p.skeleton, home.skeleton) >= THRESHOLD
+  const isLanguageVersion = (p) => pageSimilarity(p, home) >= THRESHOLD
     && (hreflang.has(urlKey(p.url)) || (segmentsOf(p.path).length === 1 && LANGUAGE_SEGMENT.test(segmentsOf(p.path)[0])));
   const languages = rest.filter(isLanguageVersion);
   const startRow = { ...row([home], home.title || titleCase(segmentsOf(home.path).at(-1) || '') || home.path), languageVersions: languages.map((p) => p.url) };

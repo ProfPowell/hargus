@@ -61,6 +61,20 @@
     "swiper-wrapper",
     "text-content"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "h1",
+    "img",
+    "p",
+    "section",
+    "section>article",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p",
+    "section>section"
+   ],
    "hreflang": [],
    "links": [
     {
@@ -1437,6 +1451,24 @@
     "vertical_radio",
     "width-narrow"
    ],
+   "outline": [
+    "article>h2",
+    "article>h3",
+    "article>img",
+    "article>p",
+    "form",
+    "form>p",
+    "h2",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul"
+   ],
    "hreflang": []
   },
   {
@@ -1534,6 +1566,32 @@
     "swiper-slide",
     "swiper-wrapper"
    ],
+   "outline": [
+    "article>figure",
+    "article>h3",
+    "article>img",
+    "article>p",
+    "article>ul",
+    "blockquote>h2",
+    "blockquote>p",
+    "details>h3",
+    "details>p",
+    "figure>blockquote",
+    "figure>img",
+    "img",
+    "p",
+    "section",
+    "section>article",
+    "section>details",
+    "section>figure",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -1568,6 +1626,15 @@
     "inner",
     "join-our-team",
     "shadow"
+   ],
+   "outline": [
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p",
+    "section>ul"
    ],
    "hreflang": []
   },
@@ -1613,6 +1680,18 @@
     "swiper-wrapper",
     "time"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "section",
+    "section>article",
+    "section>h1",
+    "section>h2",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -1649,6 +1728,13 @@
     "f-w-mo",
     "flex",
     "inner"
+   ],
+   "outline": [
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -1729,6 +1815,24 @@
     "swiper-wrapper",
     "tablet-only"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "blockquote>p",
+    "figure>blockquote",
+    "img",
+    "p",
+    "section",
+    "section>article",
+    "section>figure",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -1808,6 +1912,24 @@
     "videoEmbed",
     "videoWrapper"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "blockquote>p",
+    "figure>blockquote",
+    "img",
+    "p",
+    "section",
+    "section>article",
+    "section>figure",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -1866,6 +1988,23 @@
     "swiper-slide",
     "swiper-wrapper",
     "tablet-only"
+   ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "blockquote>p",
+    "figure>blockquote",
+    "p",
+    "section",
+    "section>article",
+    "section>figure",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul"
    ],
    "hreflang": []
   },
@@ -1937,6 +2076,23 @@
     "swiper-wrapper",
     "tablet-only"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "blockquote>p",
+    "figure>blockquote",
+    "img",
+    "section",
+    "section>article",
+    "section>figure",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -1999,6 +2155,20 @@
     "swiper-wrapper",
     "text-block",
     "text-center"
+   ],
+   "outline": [
+    "article>h3",
+    "article>img",
+    "article>p",
+    "p",
+    "section",
+    "section>article",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>nav",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -2068,6 +2238,19 @@
     "section-kla-foundation",
     "supplier-tools"
    ],
+   "outline": [
+    "ol>h3",
+    "ol>p",
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>h4",
+    "section>img",
+    "section>ol",
+    "section>p",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -2116,6 +2299,17 @@
     "swiper-wrapper",
     "three-columns"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "section",
+    "section>article",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
+   ],
    "hreflang": []
   },
   {
@@ -2160,6 +2354,18 @@
     "swiper-wrapper",
     "time"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "section",
+    "section>article",
+    "section>h1",
+    "section>h2",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -2192,6 +2398,15 @@
     "margin-bottom-sep",
     "margin-bottom_mobile-only",
     "no-padding-top-m"
+   ],
+   "outline": [
+    "p",
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -2237,6 +2452,16 @@
     "swiper-slide",
     "swiper-wrapper",
     "text-content"
+   ],
+   "outline": [
+    "h1",
+    "img",
+    "p",
+    "section",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -2302,6 +2527,20 @@
     "swiper-wrapper",
     "text-content"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "h1",
+    "img",
+    "p",
+    "section",
+    "section>article",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p",
+    "section>section"
+   ],
    "hreflang": []
   },
   {
@@ -2333,6 +2572,15 @@
     "flex",
     "inner",
     "nav-content"
+   ],
+   "outline": [
+    "p",
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>h4",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -2409,6 +2657,22 @@
     "text-block",
     "topic-blog-wrapper"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "img",
+    "p",
+    "p>img",
+    "section",
+    "section>article",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p",
+    "section>section",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -2458,6 +2722,16 @@
     "swiper-slide",
     "swiper-wrapper"
    ],
+   "outline": [
+    "article",
+    "article>h3",
+    "article>p",
+    "h1",
+    "h2",
+    "h3",
+    "img",
+    "p"
+   ],
    "hreflang": []
   },
   {
@@ -2501,6 +2775,15 @@
     "toggle-bar",
     "toggle-wrapper"
    ],
+   "outline": [
+    "article",
+    "article>p",
+    "h1",
+    "h2",
+    "h3",
+    "img",
+    "p"
+   ],
    "hreflang": []
   },
   {
@@ -2532,6 +2815,13 @@
     "inner",
     "margin-bottom_mobile-only",
     "overflow-visible"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "h3",
+    "img",
+    "p"
    ],
    "hreflang": []
   },
@@ -2603,6 +2893,21 @@
     "styled-select",
     "styled-text-area-wrapper",
     "vertical_radio"
+   ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -2683,6 +2988,23 @@
     "styled-text-area-wrapper",
     "vertical_radio",
     "video"
+   ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>table",
+    "article>ul",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -2766,6 +3088,24 @@
     "text-center",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>img",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -2847,6 +3187,24 @@
     "text-center",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>img",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -2922,6 +3280,22 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -2996,6 +3370,22 @@
     "styled-select",
     "styled-text-area-wrapper",
     "vertical_radio"
+   ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -3092,6 +3482,23 @@
     "vertical_radio",
     "video_chat-wrapper"
    ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "form>p",
+    "h1",
+    "h2",
+    "img",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>nav",
+    "section>p",
+    "section>section"
+   ],
    "hreflang": []
   },
   {
@@ -3123,6 +3530,12 @@
     "inner",
     "margin-bottom_mobile-only",
     "overflow-visible"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "h3",
+    "p"
    ],
    "hreflang": []
   },
@@ -3193,6 +3606,21 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3258,6 +3686,17 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "form>p",
+    "section",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3289,6 +3728,12 @@
     "inner",
     "margin-bottom_mobile-only",
     "overflow-visible"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "h3",
+    "p"
    ],
    "hreflang": []
   },
@@ -3370,6 +3815,23 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3438,6 +3900,21 @@
     "styled-select",
     "styled-text-area-wrapper",
     "vertical_radio"
+   ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -3515,6 +3992,26 @@
     "vertical_radio",
     "videos"
    ],
+   "outline": [
+    "article>h4",
+    "article>img",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "h3",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3546,6 +4043,13 @@
     "inner",
     "margin-bottom_mobile-only",
     "overflow-visible"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "h3",
+    "img",
+    "p"
    ],
    "hreflang": []
   },
@@ -3617,6 +4121,21 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3681,6 +4200,20 @@
     "styled-select",
     "styled-text-area-wrapper",
     "vertical_radio"
+   ],
+   "outline": [
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -3753,6 +4286,21 @@
     "styled-select",
     "styled-text-area-wrapper",
     "vertical_radio"
+   ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -3828,6 +4376,22 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3900,6 +4464,22 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3965,6 +4545,20 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -3996,6 +4590,13 @@
     "inner",
     "margin-bottom_mobile-only",
     "overflow-visible"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "h3",
+    "img",
+    "p"
    ],
    "hreflang": []
   },
@@ -4075,6 +4676,22 @@
     "vertical_radio",
     "video"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4153,6 +4770,22 @@
     "styled-select",
     "styled-text-area-wrapper",
     "vertical_radio"
+   ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -4234,6 +4867,24 @@
     "vertical_radio",
     "video"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>table",
+    "article>ul",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4313,6 +4964,22 @@
     "vertical_radio",
     "video"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4390,6 +5057,22 @@
     "styled-text-area-wrapper",
     "vertical_radio",
     "video"
+   ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -4470,6 +5153,22 @@
     "vertical_radio",
     "video"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4506,6 +5205,13 @@
     "mobile-only",
     "no-padding-bottom",
     "select"
+   ],
+   "outline": [
+    "p",
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3"
    ],
    "hreflang": []
   },
@@ -4608,6 +5314,26 @@
     "swiper-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "h2",
+    "img",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4639,6 +5365,12 @@
     "inner",
     "margin-bottom_mobile-only",
     "overflow-visible"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "h3",
+    "p"
    ],
    "hreflang": []
   },
@@ -4719,6 +5451,24 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h3",
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4797,6 +5547,23 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4827,6 +5594,13 @@
     "inner",
     "margin-bottom_mobile-only",
     "overflow-visible"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "h3",
+    "img",
+    "p"
    ],
    "hreflang": []
   },
@@ -4906,6 +5680,22 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -4970,6 +5760,20 @@
     "styled-select",
     "styled-text-area-wrapper",
     "vertical_radio"
+   ],
+   "outline": [
+    "article>p",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
    ],
    "hreflang": []
   },
@@ -5042,6 +5846,22 @@
     "styled-text-area-wrapper",
     "vertical_radio"
    ],
+   "outline": [
+    "article>h4",
+    "article>p",
+    "article>ul",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>nav",
+    "section>p",
+    "section>ul",
+    "ul>ul"
+   ],
    "hreflang": []
   },
   {
@@ -5089,6 +5909,16 @@
     "margin-bottom_mobile-only",
     "no-padding-bottom"
    ],
+   "outline": [
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p",
+    "section>table",
+    "section>ul"
+   ],
    "hreflang": []
   },
   {
@@ -5107,6 +5937,12 @@
     "card",
     "entry-content-page",
     "inner"
+   ],
+   "outline": [
+    "h1",
+    "h2",
+    "p",
+    "ul"
    ],
    "hreflang": []
   },
@@ -5157,6 +5993,17 @@
     "toggle-wrapper",
     "topic-banner",
     "topic-blog-wrapper"
+   ],
+   "outline": [
+    "article>h3",
+    "article>p",
+    "section",
+    "section>article",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -5218,6 +6065,22 @@
     "topic-banner",
     "videoEmbed",
     "videoWrapper"
+   ],
+   "outline": [
+    "article",
+    "article>article",
+    "article>h2",
+    "article>h3",
+    "article>img",
+    "article>p",
+    "h2",
+    "nav",
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -5295,6 +6158,25 @@
     "videoEmbed",
     "videoWrapper"
    ],
+   "outline": [
+    "article",
+    "article>article",
+    "article>h2",
+    "article>h3",
+    "article>img",
+    "article>p",
+    "article>ul",
+    "h2",
+    "nav",
+    "p",
+    "section",
+    "section>article",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
+   ],
    "hreflang": []
   },
   {
@@ -5355,6 +6237,22 @@
     "videoEmbed",
     "videoWrapper"
    ],
+   "outline": [
+    "article",
+    "article>article",
+    "article>h2",
+    "article>h3",
+    "article>img",
+    "article>p",
+    "h2",
+    "nav",
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
+   ],
    "hreflang": []
   },
   {
@@ -5396,6 +6294,14 @@
     "toggle-bar",
     "toggle-wrapper",
     "topic-banner"
+   ],
+   "outline": [
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
    ],
    "hreflang": []
   },
@@ -5467,6 +6373,18 @@
     "vertical_radio",
     "videoWrapper"
    ],
+   "outline": [
+    "article>h3",
+    "article>img",
+    "form>p",
+    "section",
+    "section>article",
+    "section>form",
+    "section>h1",
+    "section>h2",
+    "section>img",
+    "section>p"
+   ],
    "hreflang": []
   },
   {
@@ -5518,6 +6436,15 @@
     "text-block",
     "videoWrapper",
     "w-#-d"
+   ],
+   "outline": [
+    "section",
+    "section>h1",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p",
+    "section>section"
    ],
    "hreflang": []
   },
@@ -5579,6 +6506,18 @@
     "swiper-wrapper",
     "text-content"
    ],
+   "outline": [
+    "h1",
+    "img",
+    "p",
+    "section",
+    "section>h2",
+    "section>h3",
+    "section>h4",
+    "section>img",
+    "section>p",
+    "section>section"
+   ],
    "hreflang": []
   },
   {
@@ -5623,6 +6562,16 @@
     "swiper-slide",
     "swiper-wrapper",
     "text-content"
+   ],
+   "outline": [
+    "h1",
+    "img",
+    "p",
+    "section",
+    "section>h2",
+    "section>h3",
+    "section>img",
+    "section>p"
    ],
    "hreflang": []
   }

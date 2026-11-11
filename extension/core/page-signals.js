@@ -1,9 +1,11 @@
-// Measured signals for one page's HTML: layout skeleton, link and form share, depth and shape, plus the links a
+// Measured signals for one page's HTML: layout skeleton and outline, link and form share, depth and shape, plus the links a
 // crawl would follow. Later steps group pages into types from these. A regex tag scanner is enough here; this is
 // not a parser, and a malformed page just yields rougher numbers.
 
 const TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
 const SKELETON_TAGS = new Set(['section', 'div', 'article', 'aside', 'form', 'ul', 'table']);
+const OUTLINE_TAGS = new Set(['section', 'article', 'aside', 'form', 'ul', 'ol', 'dl', 'table', 'figure', 'blockquote',
+  'details', 'nav', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'img']);
 const FIELD_WORDS = 5; // a visible field counts as this many words of form
 
 // Scripts, styles and comments go before anything is measured.
@@ -107,6 +109,27 @@ function skeletonOf(fragment) {
   return [...tokens].sort();
 }
 
+// Tag paths of the structural elements ("article>h1"): the layout of a page whose markup carries no class names.
+// Other elements are transparent, so wrappers neither show nor break the chain.
+function outlineOf(fragment) {
+  const tokens = new Set();
+  const open = []; // structural ancestors, nearest last
+  TAG.lastIndex = 0;
+  for (let m; (m = TAG.exec(fragment));) {
+    const tag = m[2].toLowerCase();
+    if (!OUTLINE_TAGS.has(tag)) continue;
+    if (m[1]) {
+      const at = open.lastIndexOf(tag);
+      if (at >= 0) open.length = at; // a stray close tag matches nothing and is ignored
+      continue;
+    }
+    if (tag === 'p' && open.at(-1) === 'p') open.pop(); // <p> is closed by the next <p>
+    tokens.add(open.length ? `${open.at(-1)}>${tag}` : tag);
+    if (tag !== 'img') open.push(tag);
+  }
+  return [...tokens].sort();
+}
+
 function round2(n) {
   return Math.round(n * 100) / 100;
 }
@@ -180,6 +203,7 @@ export function pageSignals(html, url) {
     depth: segments.length,
     shape,
     skeleton: skeletonOf(region),
+    outline: outlineOf(region),
     hreflang: hreflangsOf(doc, base),
     links: linksOf(doc, base),
   };

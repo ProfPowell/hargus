@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { similarity, groupPages, kindOf, trimSiteName, THRESHOLD } from '../extension/core/page-types.js';
+import { pageSignals } from '../extension/core/page-signals.js';
+import { similarity, pageSimilarity, groupPages, kindOf, trimSiteName, THRESHOLD } from '../extension/core/page-types.js';
 
 // Signals for a synthetic page; content-kind defaults unless `extra` says otherwise.
 function sig(path, skeleton, extra = {}) {
@@ -9,7 +10,7 @@ function sig(path, skeleton, extra = {}) {
   return {
     url: 'https://s.test' + path, path, title: (segments.at(-1) || 'Home') + ' | S', lang: 'en',
     words: 400, linkWords: 40, linkShare: 0.1, formShare: 0, fields: 0,
-    depth: segments.length, shape: 'dir', skeleton, hreflang: [], links: [], ...extra,
+    depth: segments.length, shape: 'dir', skeleton, outline: skeleton, hreflang: [], links: [], ...extra,
   };
 }
 
@@ -97,4 +98,23 @@ test('kla.com groups as the user judged', () => {
   assert.equal(g.shell, false);
   const shuffled = [...pages].sort((a, b) => (a.words * 7919 % 101) - (b.words * 7919 % 101));
   assert.deepEqual(groupPages(shuffled, { start: origin + '/' }), g);
+});
+
+test('class-less pages with the same layout form a type', () => {
+  const article = (t) => `<html><head><title>${t}</title></head><body><header><nav><a href="/">Home</a></nav></header><main><article><h1>${t}</h1>${'<p>' + 'word '.repeat(120) + '</p>'.repeat(3)}</article></main></body></html>`;
+  const listing = '<html><head><title>Blog</title></head><body><main><h1>Blog</h1><ul><li><a href="/blog/a">A</a></li><li><a href="/blog/b">B</a></li><li><a href="/blog/c">C</a></li></ul></main></body></html>';
+  const home = '<html><head><title>Home</title></head><body><main><section><h2>Welcome</h2><p>hello there</p></section><section><h2>More</h2><img src="x.png" alt=""></section></main></body></html>';
+  const pages = [pageSignals(home, 'https://s.test/'), pageSignals(listing, 'https://s.test/blog'), ...['a', 'b', 'c'].map((p) => pageSignals(article(p), `https://s.test/blog/${p}`))];
+  const g = groupPages(pages, { start: 'https://s.test/' });
+  assert.deepEqual(g.types.map((t) => [t.id, t.members.length]), [['/blog/a', 3]]);
+  assert.deepEqual(g.singles.map((s) => s.id), ['/blog']);
+});
+
+test('pageSimilarity: outline only when both pages are sparse in classes', () => {
+  const a = { skeleton: [], outline: ['article', 'article>h1'] };
+  const b = { skeleton: ['x'], outline: ['article', 'article>h1'] };
+  const c = { skeleton: ['a', 'b', 'c', 'd', 'e'], outline: ['article', 'article>h1'] };
+  assert.equal(pageSimilarity(a, b), 1);
+  assert.equal(pageSimilarity(a, c), 0);
+  assert.equal(pageSimilarity({ skeleton: [] }, { skeleton: [] }), 0);
 });

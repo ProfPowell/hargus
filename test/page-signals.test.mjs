@@ -30,3 +30,9 @@ test('isShell: an empty app shell', () => {
   assert.equal(isShell(pageSignals('<body><div id="root"></div><script src="/app.js"></script></body>', 'https://s.test/')), true);
   assert.equal(isShell(pageSignals('<main><div class="a b c d e"><p>' + 'word '.repeat(50) + '</p></div></main>', 'https://s.test/')), false);
 });
+
+test('outline: structural tag paths, wrappers transparent', () => {
+  const s = pageSignals('<main><div><article><h1>T</h1><div><p>a</p><p>b</p></div><ul><li><a href="/x">x</a></li></ul></article></div><aside><h2>S</h2></aside></main>', 'https://s.test/a');
+  assert.deepEqual(s.outline, ['article', 'article>h1', 'article>p', 'article>ul', 'aside', 'aside>h2']);
+  assert.deepEqual(s.skeleton, []);
+});
