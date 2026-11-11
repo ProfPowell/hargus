@@ -31,17 +31,20 @@ export function normalizeLink(href, base) {
   return `${u.protocol}//${u.host}${path || '/'}`;
 }
 
-// A link's address as written, made absolute, without its fragment.
+// A link's address as written (scheme, host and path, trailing slash kept), without its query string and fragment:
+// tracking parameters and pagination are not part of which page it is, and must not reach a recorded path.
 function asLinked(href, base) {
   const u = new URL(String(href).trim(), base);
   u.hash = '';
+  u.search = '';
   return u.href;
 }
 
 /**
  * The links of the start page to read: unique, the page itself removed, navigation links first, then document order.
- * `url` is the page as the site links to it (no fragment): the address requested, and so the one recorded and
- * rechecked. `key` is its normalised form, one per page; of two spellings of one page the first linked is kept.
+ * `url` is the page as the site links to it, trailing slash kept, query string and fragment dropped: the address
+ * requested, and so the one recorded and rechecked. `key` is its normalised form, one per page; of two spellings of
+ * one page the first linked is kept.
  */
 export function candidates(startSignals) {
   const self = normalizeLink(startSignals.url, startSignals.url);

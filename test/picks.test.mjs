@@ -124,13 +124,17 @@ test('siteSettings: a site round records with the start reading\'s view options,
   assert.equal(dark.device, 'mobile');
 });
 
-test('a page is recorded at its path as linked, trailing slash and query kept; the shown path drops the slash', () => {
+test('a page is recorded at the path of its URL, trailing slash kept (and a query, which only the starting page can carry); the shown path drops the slash', () => {
   const g = grouping();
   g.singles[0] = { id: '/about', name: 'About', kind: 'content', members: [u('/about/')], example: u('/about/') };
   g.singles[1] = { id: '/search', name: 'Search', kind: 'form', members: [u('/search/?q=x')], example: u('/search/?q=x') };
   const pages = pagesToRecord(toggle(toggle(initialPicks(g), '/about'), '/search'));
   assert.deepEqual(pages.slice(-2).map((p) => [p.url, p.path]), [[u('/about/'), '/about/'], [u('/search/?q=x'), '/search/?q=x']]);
   assert.equal(pages[0].path, '/');
+  // The starting page keeps the path and query its reading was recorded at.
+  const g2 = grouping();
+  g2.start = { ...g2.start, members: [u('/shop/?lang=en')], example: u('/shop/?lang=en') };
+  assert.equal(pagesToRecord(initialPicks(g2))[0].path, '/shop/?lang=en');
   assert.equal(shownPath(u('/about/')), '/about');
   assert.equal(shownPath(u('/search/?q=x')), '/search?q=x');
   assert.equal(shownPath(u('/')), '/');

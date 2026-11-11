@@ -43,11 +43,11 @@ test('candidates: unique, start page removed, nav first', () => {
   const html = '<html><body><header><nav><a href="/a">A</a></nav></header><main><a href="/b">B</a><a href="/b/">B again</a>'
     + '<a href="/">home</a><a href="/a#x">A again</a><a href="/c?x=1">C</a></main></body></html>';
   const out = candidates(pageSignals(html, BASE));
-  // url: as first linked, fragment removed (what is requested and recorded); key: one per page.
+  // url: as first linked, query string and fragment dropped (what is requested and recorded); key: one per page.
   assert.deepEqual(out, [
     { url: 'https://s.test/a', key: 'https://s.test/a', nav: true },
     { url: 'https://s.test/b', key: 'https://s.test/b', nav: false },
-    { url: 'https://s.test/c?x=1', key: 'https://s.test/c', nav: false },
+    { url: 'https://s.test/c', key: 'https://s.test/c', nav: false },
   ]);
 });
 
@@ -230,13 +230,14 @@ test('coverageLine wording', () => {
 });
 
 test('a page is requested as the site links to it; /a, /a/ and /a/index.html are still one candidate', async () => {
-  const start = startPage('/about/', '/a', '/a/', '/a/index.html', '/b/index.html#top', '/b');
+  const start = startPage('/about/?utm=x#top', '/a?page=2', '/a/', '/a/index.html', '/b/index.html#top', '/b');
   assert.deepEqual(candidates(pageSignals(start, BASE)).map((c) => [c.url, c.key]), [
     ['https://s.test/about/', 'https://s.test/about'],
     ['https://s.test/a', 'https://s.test/a'],
     ['https://s.test/b/index.html', 'https://s.test/b'],
   ]);
-  // A server that answers /about/ and not /about: the linked spelling is the one that works.
+  // A server that answers /about/ and not /about: the linked spelling is the one that works. The query string and
+  // fragment are dropped, so no tracking parameter or page number reaches the recorded path.
   const site = fakeSite({ 'https://s.test/about/': body() + linksTo('/a/', '/zzz'), 'https://s.test/a': body(), 'https://s.test/b/index.html': body() });
   const d = await discover({ startUrl: BASE, startHtml: start, fetchPage: site.fetchPage, sleep: async () => {} });
   assert.deepEqual(site.calls, ['https://s.test/about/', 'https://s.test/a', 'https://s.test/b/index.html']);
