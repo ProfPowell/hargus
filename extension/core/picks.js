@@ -86,3 +86,16 @@ export function startHtml(reading) {
   if (!entry || resourceType(entry) !== 'document') return null;
   return bodyText(entry) || null;
 }
+
+/**
+ * The starting page's HTML for discovery: the reading's copy, else one `fetchStart(url)` (HTML or null) followed by
+ * a `gapMs` wait, so discovery's first request keeps the polite gap after it. Null when neither works.
+ */
+export async function readStart({ reading, startUrl, fetchStart, sleep, gapMs }) {
+  const held = startHtml(reading);
+  if (held) return held;
+  let html = null;
+  try { html = await fetchStart(startUrl); } catch { /* unreachable: the caller shows the blocked page */ }
+  if (html) await sleep(gapMs);
+  return html || null;
+}

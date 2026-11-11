@@ -2,13 +2,13 @@
 // the user pick which to record as a site set. Markup comes from types-view.js; this file loads, fetches and wires.
 
 import { getReading, saveSet, deleteSet } from '../browser/store.js';
-import { discover } from '../core/discover.js';
+import { discover, GAP_MS } from '../core/discover.js';
 import { groupPages } from '../core/page-types.js';
 import { newSiteSet } from '../core/sets.js';
 import {
-  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, startHtml,
+  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, readStart,
 } from '../core/picks.js';
-import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, coverageText, settingsLine } from './types-view.js';
+import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, coverageText, settingsLine, rowLabels } from './types-view.js';
 import { toast } from './render.js';
 
 const $ = (s) => document.querySelector(s);
@@ -65,15 +65,13 @@ function renderPicker(opts) {
   }), opts);
 }
 
-// The start page's HTML from the reading, else one plain fetch of it; null when neither works.
-async function startPageHtml(reading, startUrl) {
-  const held = startHtml(reading);
-  if (held) return held;
-  try {
-    const res = await fetch(startUrl, { credentials: 'omit' });
-    return res.ok ? await res.text() : null;
-  } catch { return null; }
+// One plain fetch of the start page when the reading holds no copy of it.
+async function fetchStart(url) {
+  const res = await fetch(url, { credentials: 'omit' });
+  return res.ok ? res.text() : null;
 }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
   const id = new URLSearchParams(location.search).get('reading');
@@ -87,7 +85,7 @@ async function main() {
   document.title = `Page types on ${host} — HARgus`;
 
   draw(discoveringHtml());
-  const html = await startPageHtml(reading, startUrl);
+  const html = await readStart({ reading, startUrl, fetchStart, sleep, gapMs: GAP_MS });
   if (!html) { showBlocked('HARgus could not read the starting page, so it cannot find the pages it links to.'); return; }
 
   const discovery = await discover({
@@ -107,7 +105,37 @@ function update(picks, focus) {
   renderPicker(focus ? { focus } : undefined);
 }
 
-// Rename in place: the name becomes a text box; Enter or leaving it keeps the name, Escape drops the change.
+// Whether a mouse or touch press is under way, so leaving the rename box can wait until that press's click is done.
+let pressing = false;
+document.addEventListener('pointerdown', () => { pressing = true; }, true);
+for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => { pressing = false; }, true);
+
+// Run fn once the press under way has finished: after its click has reached every handler (window, bubbling), or
+// soon after the release when the press makes no click (released somewhere else).
+function afterPress(fn) {
+  let ran = false;
+  const once = () => { if (!ran) { ran = true; fn(); } };
+  window.addEventListener('click', once, { once: true });
+  document.addEventListener('pointerup', () => setTimeout(once), { once: true, capture: true });
+  document.addEventListener('pointercancel', once, { once: true, capture: true });
+}
+
+// The name back in place of the rename box, without a redraw: the row's labels follow the new name, and focus and
+// the press that left the box stay on the control they went to.
+function settleName(input, row, btn) {
+  if (!input.isConnected) return; // a redraw (the click's own action) already shows the new name
+  const tr = input.closest('tr');
+  input.replaceWith(Object.assign(document.createElement('span'), { className: 'pk-name', textContent: row.name }));
+  const labels = rowLabels(row);
+  btn.hidden = false;
+  btn.setAttribute('aria-label', labels.rename);
+  tr.querySelector('[data-toggle]')?.setAttribute('aria-label', labels.toggle);
+  for (const sel of tr.querySelectorAll('[data-change]')) sel.setAttribute('aria-label', labels.change(Number(sel.dataset.index)));
+  tr.querySelector('[data-add]')?.setAttribute('aria-label', labels.add);
+}
+
+// Rename in place: the name becomes a text box. Enter keeps the name and Escape drops it, focus back on the rename
+// button; leaving the box (Tab, or a click elsewhere) keeps the name and lets that Tab or click go where it was going.
 function startRename(btn) {
   const id = btn.dataset.rename;
   const row = state.picks.rows.find((r) => r.id === id);
@@ -130,7 +158,15 @@ function startRename(btn) {
     if (e.key === 'Enter') { e.preventDefault(); finish(true); }
     if (e.key === 'Escape') { e.preventDefault(); finish(false); }
   });
-  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('blur', () => {
+    if (done) return;
+    done = true;
+    state.picks = rename(state.picks, id, input.value);
+    const row = state.picks.rows.find((r) => r.id === id);
+    // Left with a press: settle the name only once its click is done, so nothing moves under the pointer first.
+    if (pressing) afterPress(() => settleName(input, row, btn));
+    else settleName(input, row, btn);
+  });
 }
 
 async function record(btn) {

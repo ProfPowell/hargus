@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, estimateMinutes, startHtml,
+  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, estimateMinutes, startHtml, readStart,
 } from '../extension/core/picks.js';
 
 const u = (p) => `https://s.test${p}`;
@@ -93,4 +93,18 @@ test('startHtml: the main document body, base64 decoded; null when there is none
   assert.equal(startHtml(reading([doc({})])), null);
   assert.equal(startHtml(reading([css])), null);
   assert.equal(startHtml(reading([])), null);
+});
+
+test('readStart: the held copy needs no fetch; a fetched start page waits the gap before discovery', async () => {
+  const log = [];
+  const fetchStart = async (url) => { log.push(`fetch ${url}`); return '<p>start</p>'; };
+  const sleep = async (ms) => { log.push(`sleep ${ms}`); };
+  const held = { log: { entries: [{ request: { url: u('/') }, response: { status: 200, content: { mimeType: 'text/html', text: '<p>held</p>' } }, _resourceType: 'document' }], _harplus: { target: { finalUrl: u('/') } } } };
+  assert.equal(await readStart({ reading: held, startUrl: u('/'), fetchStart, sleep, gapMs: 500 }), '<p>held</p>');
+  assert.deepEqual(log, []);
+  const empty = { log: { entries: [], _harplus: { target: { finalUrl: u('/') } } } };
+  assert.equal(await readStart({ reading: empty, startUrl: u('/'), fetchStart, sleep, gapMs: 500 }), '<p>start</p>');
+  assert.deepEqual(log, [`fetch ${u('/')}`, 'sleep 500']);
+  const failing = async () => { throw new Error('offline'); };
+  assert.equal(await readStart({ reading: empty, startUrl: u('/'), fetchStart: failing, sleep, gapMs: 500 }), null);
 });

@@ -61,12 +61,24 @@ function memberSelect(row, attrs, placeholder, label) {
 
 const dot = html` <span class="pk-dot" aria-hidden="true">·</span> `;
 
+/** A row's control names, which carry its name: the checkbox, the rename button, Change (per example index), Add another. */
+export function rowLabels(row) {
+  const several = row.examples.length > 1;
+  return {
+    toggle: `Record ${row.name}${row.group === 'start' ? ' (always recorded)' : ''}`,
+    rename: `Rename ${row.name}`,
+    change: (i) => `Change the page to record for ${row.name}${several ? `: ${pathOf(row.examples[i])}` : ''}`,
+    add: `Add another page to record for ${row.name}`,
+  };
+}
+
 // The page-to-record cell: each example's path; for a type, Change and Add another beneath (Change per path once there are several).
 function pageCell(row) {
   if (row.group !== 'type') return html`${row.examples.map((u) => html`<div class="pk-path">${pathOf(u)}</div>`)}`;
   const several = row.examples.length > 1;
-  const change = (i) => memberSelect(row, html`data-change="${row.id}" data-index="${i}"`, 'Change', `Change the page to record for ${row.name}${several ? `: ${pathOf(row.examples[i])}` : ''}`);
-  const add = memberSelect(row, html`data-add="${row.id}"`, 'Add another', `Add another page to record for ${row.name}`);
+  const labels = rowLabels(row);
+  const change = (i) => memberSelect(row, html`data-change="${row.id}" data-index="${i}"`, 'Change', labels.change(i));
+  const add = memberSelect(row, html`data-add="${row.id}"`, 'Add another', labels.add);
   const lines = row.examples.map((u, i) => html`<div class="pk-path">${pathOf(u)}</div>${several ? html`<div class="pk-acts">${change(i)}${dot}<button type="button" class="pk-linkbtn" data-remove="${row.id}" data-index="${i}" aria-label="Stop recording ${pathOf(u)}">Remove</button></div>` : ''}`);
   const acts = [several ? '' : change(0), add].filter((x) => String(x));
   return html`${lines}${acts.length ? html`<div class="pk-acts">${acts.map((a, i) => html`${i ? dot : ''}${a}`)}</div>` : ''}`;
@@ -74,9 +86,10 @@ function pageCell(row) {
 
 function rowHtml(row) {
   const start = row.group === 'start';
+  const labels = rowLabels(row);
   return html`<tr class="pk-row${row.on ? '' : ' off'}" data-group="${row.group}">
-    <td class="pk-check"><input type="checkbox" data-toggle="${row.id}" aria-label="Record ${row.name}${start ? ' (always recorded)' : ''}"${row.on ? ' checked' : ''}${start ? ' disabled' : ''}></td>
-    <td class="pk-namecell"><span class="pk-name">${row.name}</span>${start ? '' : html` <button type="button" class="pk-rename" data-rename="${row.id}" aria-label="Rename ${row.name}"><span aria-hidden="true">✎</span></button>`}${noteHtml(row)}</td>
+    <td class="pk-check"><input type="checkbox" data-toggle="${row.id}" aria-label="${labels.toggle}"${row.on ? ' checked' : ''}${start ? ' disabled' : ''}></td>
+    <td class="pk-namecell"><span class="pk-name">${row.name}</span>${start ? '' : html` <button type="button" class="pk-rename" data-rename="${row.id}" aria-label="${labels.rename}"><span aria-hidden="true">✎</span></button>`}${noteHtml(row)}</td>
     <td>${pill(row.kind)}</td>
     <td class="pk-n">${row.members.length}</td>
     <td class="pk-page">${pageCell(row)}</td>

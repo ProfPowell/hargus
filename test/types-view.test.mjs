@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, settingsLine, coverageText } from '../extension/ui/types-view.js';
+import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, settingsLine, coverageText, rowLabels } from '../extension/ui/types-view.js';
 import { initialPicks, toggle } from '../extension/core/picks.js';
 
 const u = (p) => `https://s.test${p}`;
@@ -105,4 +105,18 @@ test('coverageText: the coverage line, then what was found', () => {
   const d = { read: 30, linked: 40, further: 12, stoppedBy: null };
   assert.equal(coverageText(d, grouping({ singles: 1 })),
     'Read 30 of 40 pages linked from the starting page. 12 more pages are one click further and were not looked at. Found 2 types and 1 one-of-a-kind page.');
+});
+
+test('rowLabels: the names the row\'s controls carry, as pickerHtml draws them', () => {
+  const picks = initialPicks(grouping());
+  const shop = picks.rows.find((r) => r.id === '/shop/x');
+  const l = rowLabels({ ...shop, name: 'Shop' });
+  assert.equal(l.toggle, 'Record Shop');
+  assert.equal(l.rename, 'Rename Shop');
+  assert.equal(l.change(0), 'Change the page to record for Shop');
+  assert.equal(l.add, 'Add another page to record for Shop');
+  assert.equal(rowLabels(picks.rows[0]).toggle, 'Record Home (always recorded)');
+  assert.equal(rowLabels({ ...shop, name: 'Shop', examples: [u('/shop/x'), u('/shop/y')] }).change(1), 'Change the page to record for Shop: /shop/y');
+  const out = view();
+  for (const label of [rowLabels(shop).toggle, rowLabels(shop).rename, rowLabels(shop).add]) assert.ok(out.includes(`aria-label="${label.replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`), label);
 });
