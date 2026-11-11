@@ -157,14 +157,17 @@ function ranOnAll(readings) {
  * The block a site punch list ends with (v 2, kind "site"). `statuses` ({ [id]: status }) and `siteStatuses`
  * ({ [id]: { [path]: status } }) are optional: every entry is open without them. `added` entries ({ page, item }) join
  * the page items as open; a new site-wide one ({ page: SITE_SCOPE, item, pages }) joins the site items, open on its
- * pages. Not-recorded pages are kept so a rewritten list still lists them.
+ * pages. Not-recorded pages are kept so a rewritten list still lists them. A page that could not be checked keeps the
+ * reason as `unchecked` until it is next read.
  */
 function siteBlock(set, punch, { url, statuses = {}, siteStatuses = {}, added = [], dismissed = [], dismissedPages = [] }) {
   const cov = set.site?.coverage || {};
   return {
     v: 2, kind: 'site', url, capturedAt: punch.capturedAt, settings: punch.settings, ran: punch.ran,
     coverage: { read: cov.read, linked: cov.linked, further: cov.further, types: typesRecorded(punch) },
-    pages: punch.pages.map((p) => ({ path: p.path, name: p.name, kind: p.kind, typeId: p.typeId, stands: p.stands })),
+    pages: punch.pages.map((p) => ({
+      path: p.path, name: p.name, kind: p.kind, typeId: p.typeId, stands: p.stands, ...(p.unchecked ? { unchecked: p.unchecked } : {}),
+    })),
     notRecorded: punch.notRecorded.map((n) => ({ path: n.path, name: n.name, reason: n.reason })),
     items: Object.fromEntries([
       ...punch.pages.flatMap((p) => p.items.map((i) => [i.id, { page: p.path, ...blockStatus(statuses[i.id]), item: snapshot(i) }])),
@@ -236,6 +239,7 @@ export function sitePunchMarkdown(set, punch, {
   }
   for (const p of punch.pages) {
     lines.push('', `## ${text(p.name) || text(p.path)}`, '', `Recorded page: \`${safeUrl(p.path)}\``);
+    if (p.unchecked) lines.push('', `Could not be checked last time: ${text(p.unchecked)}`);
     if (p.stands.length) {
       const shown = p.stands.slice(0, STANDS_SHOWN).map((x) => `\`${safeUrl(x)}\``).join(', ');
       const more = p.stands.length - STANDS_SHOWN;
@@ -264,11 +268,31 @@ export function sitePunchMarkdown(set, punch, {
 
 // ---- Read back and recheck ----
 
-const RECORDED_PAGE = /^\s*Recorded page: `([^`]*)`\s*$/;
+// The line naming a page section, as written or reformatted: a list bullet or quote mark before it, emphasis around
+// the label, text after the path. The path is the first backticked token after the label.
+const RECORDED_PAGE = /^\s*(?:[-*+>]\s+)*[*_]*Recorded page[*_]*:[*_]*\s*`([^`]*)`/i;
+const PAGE_LINE_MISSING = 'page line missing';
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const originOf = (url) => {
   try { return new URL(String(url)).origin; } catch { return ''; }
 };
+
+const noSlash = (path) => {
+  const [p, ...q] = String(path).split('?');
+  return [p.replace(/\/+$/, '') || '/', ...q].join('?');
+};
+
+/**
+ * The path and query a recheck reading of `path` ended on when that is another page (a redirect), else null. A
+ * trailing-slash difference alone is the same page.
+ */
+export function redirectedTo(reading, path) {
+  const t = reading?.log?._harplus?.target || {};
+  const final = t.finalUrl || t.url;
+  if (!final) return null;
+  const end = pathOf(final);
+  return noSlash(end) === noSlash(path) ? null : end;
+}
 
 /** Which punch list `md` is, from its block: 'page' (v 1), 'site' (v 2, kind site), or null. */
 export function listKind(md) {
@@ -298,26 +322,35 @@ export function parseSitePunchList(md) {
 
 /**
  * The block's pages split into { live (still listed, in list order), dismissedPages (dismissed before, or whose
- * "Recorded page:" line is gone) }.
+ * "Recorded page:" line and every item line are gone), damaged (live paths whose "Recorded page:" line is gone while
+ * one of their items is still listed: an edit that lost the line, not a dismissal) }.
  */
-function pagesOf({ meta, visiblePages }) {
+function pagesOf({ meta, visiblePages, visibleIds }) {
   const before = new Set((Array.isArray(meta.dismissedPages) ? meta.dismissedPages : []).filter((p) => typeof p === 'string'));
+  const listed = new Set(Object.entries(meta.items).filter(([id]) => visibleIds.has(id)).map(([, e]) => e?.page));
   const seen = new Set();
   const live = [];
   const dismissedPages = [...before];
+  const damaged = new Set();
   for (const p of meta.pages) {
     if (!isObj(p) || typeof p.path !== 'string' || seen.has(p.path) || before.has(p.path)) continue;
     seen.add(p.path);
     if (visiblePages.has(safeUrl(p.path))) live.push(p);
+    else if (listed.has(p.path)) { live.push(p); damaged.add(p.path); }
     else dismissedPages.push(p.path);
   }
-  return { live, dismissedPages };
+  return { live, dismissedPages, damaged };
 }
 
-/** The paths a recheck records: the list's pages not dismissed; with `only`, that one path (or an error). */
+/**
+ * The paths a recheck records: the list's pages neither dismissed nor damaged (a damaged page reads can't check and
+ * gets its line back when the list is rewritten); with `only`, that one path (or an error).
+ */
 export function pagesToCheck(list, { only } = {}) {
-  const paths = pagesOf(list).live.map((p) => p.path);
+  const { live, damaged } = pagesOf(list);
+  const paths = live.map((p) => p.path).filter((p) => !damaged.has(p));
   if (only == null) return { paths };
+  if (damaged.has(only)) return { paths: [], error: `the "Recorded page" line of ${only} is missing: recheck the whole list to restore it` };
   return paths.includes(only) ? { paths: [only] } : { paths: [], error: `no page ${only} in this list` };
 }
 
@@ -330,14 +363,17 @@ const cantCheck = (reason, prev) => {
 /**
  * Merges a parsed site list with new readings, `results` ({ [path]: { reading } | { error } }), taken at `base`
  * (scheme and host; default the list's). Page items go through phase 1's recheckList per page (url = base + path, IDs
- * on the page's path); a page with an error (or a reading pageError rejects) marks its items can't check; a page not in
- * `results`, or not `only`, keeps every stored status. Site-wide items keep one status per page: still when the page
+ * on the page's path); a page with an error (or a reading pageError rejects) marks its items can't check and is
+ * remembered as unchecked (`unchecked`: the reason, in the block and under its heading) until a later run reads it; a
+ * page whose "Recorded page:" line was lost is treated the same; a page not in `results`, or not `only`, keeps every
+ * stored status and its unchecked mark. Site-wide items keep one status per page: still when the page
  * has the finding, else what phase 1 gives a missing item; never demoted to page items, and never added back to a page.
  * A finding new on every listed page, all read without error (at least two, without `only`), is one new site-wide
  * item ({ page: SITE_SCOPE, item, pages }); others are new under their page ({ page, item }). A damaged entry (a site
  * item without listed pages, a page item on an unknown page) is kept as can't check, never dropped or fixed. Returns what sitePunchMarkdown takes: { set (its
  * start URL and coverage), punch, statuses, siteStatuses, added, dismissed, dismissedPages, summary, exitCode }.
- * exitCode 1 when any item, or any page of a site-wide item, is still there or unchecked, or anything is new; else 0.
+ * exitCode 1 when any item, or any page of a site-wide item, is still there or unchecked, anything is new, or any
+ * listed page could not be checked (this run or, not read since, an earlier one); else 0.
  */
 export function recheckSite(list, results = {}, { base, local = false, now = Date.now(), plugins = [], held = {}, only } = {}) {
   const { meta, visibleIds } = list;
@@ -345,7 +381,7 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
   const listOrigin = originOf(meta.url);
   const checkOrigin = originOf(base) || listOrigin;
   const isLocal = isLocalRecheck(meta.url, `${checkOrigin}/`, local);
-  const { live, dismissedPages } = pagesOf(list);
+  const { live, dismissedPages, damaged } = pagesOf(list);
   const livePaths = live.map((p) => p.path);
   const dismissed = new Map(dismissedList(meta.dismissed).map((d) => [d.id, d.title]));
   const titleOf = (entry) => (typeof entry?.item?.title === 'string' ? entry.item.title : '');
@@ -358,6 +394,7 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
   // What each page rechecked this run gave: { reading, counts (findings per key) } or { error }.
   const checked = new Map();
   for (const path of livePaths) {
+    if (damaged.has(path)) { checked.set(path, { error: PAGE_LINE_MISSING }); continue; }
     const r = only == null || path === only ? results?.[path] : null;
     if (!isObj(r)) continue;
     const error = r.error ? String(r.error) : r.reading ? pageError(r.reading) : 'no reading';
@@ -395,9 +432,11 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
         statuses[id] = c ? cantCheck(ok ? c.error : 'list entry damaged', prev) : prev;
       }
     }
+    // Not checked this run: the reason; read this run: cleared; not asked for: what the list held.
+    const unchecked = c ? c.error : typeof p.unchecked === 'string' && p.unchecked ? p.unchecked : undefined;
     pages.push({
       path: p.path, url: listOrigin + p.path, name: p.name, kind: p.kind, typeId: p.typeId,
-      stands: Array.isArray(p.stands) ? p.stands : [], items,
+      stands: Array.isArray(p.stands) ? p.stands : [], items, ...(unchecked ? { unchecked } : {}),
     });
   }
   // A page item whose page is neither listed nor dismissed is damaged: kept, as can't check, under the first page. Its
@@ -463,7 +502,8 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
     `${added.length} new${gone ? `; ${gone} dismissed` : ''}${only != null ? ` · rechecked 1 of ${plural(live.length, 'page')}` : ''}`;
   const unfinished = (s) => s.status === 'still' || s.status === 'open';
   const exitCode = Object.values(statuses).some(unfinished) ||
-    Object.values(siteStatuses).some((byPage) => Object.values(byPage).some(unfinished)) || added.length ? 1 : 0;
+    Object.values(siteStatuses).some((byPage) => Object.values(byPage).some(unfinished)) || added.length ||
+    pages.some((p) => p.unchecked) ? 1 : 0;
 
   const cov = isObj(meta.coverage) ? meta.coverage : {};
   const notRecorded = (Array.isArray(meta.notRecorded) ? meta.notRecorded : [])

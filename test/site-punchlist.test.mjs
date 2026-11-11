@@ -5,6 +5,7 @@ import { newSiteSet } from '../extension/core/sets.js';
 import { itemId, BLOCK_LINE, blockLine, punchItems, punchMarkdown, parsePunchList } from '../extension/core/punchlist.js';
 import {
   SITE_SCOPE, siteItemId, sitePunch, sitePunchMarkdown, siteBlocker, listKind, parseSitePunchList, pagesToCheck, recheckSite,
+  redirectedTo,
 } from '../extension/core/site-punchlist.js';
 
 const ORIGIN = 'https://shop.example';
@@ -284,6 +285,14 @@ const written = (out, now = NOW) => sitePunchMarkdown(out.set, out.punch, {
 });
 const SID = siteItemId({ plugin: 'security', rule: 'missing-hsts' });
 const lineWith = (md, id) => md.split('\n').find((l) => l.startsWith('- [') && l.includes(`\`${id}\``));
+/** `md` without the whole section of the page recorded at `path`: its heading, its "Recorded page" line and its items. */
+const cutPage = (md, path) => {
+  const lines = md.split('\n');
+  const at = lines.indexOf(`Recorded page: \`${path}\``);
+  const from = lines.findLastIndex((l, i) => i < at && l.startsWith('## '));
+  const to = lines.findIndex((l, i) => i > at && (l.startsWith('## ') || BLOCK_LINE.test(l)));
+  return [...lines.slice(0, from), ...lines.slice(to)].join('\n');
+};
 
 test('recheck, unchanged: nothing fixed or new, exit 1, the same IDs written back', () => {
   const md = exported();
@@ -444,7 +453,7 @@ test('recheck: a site entry with no pages is kept as can\'t check, and its findi
 });
 
 test('recheck: a site entry whose pages are all dismissed is dropped; its finding on other pages is reported', () => {
-  const md = reblock(exported(), (b) => { b.site[SID].pages = { '/about': { status: 'open' } }; }).replace('Recorded page: `/about`\n', '');
+  const md = cutPage(reblock(exported(), (b) => { b.site[SID].pages = { '/about': { status: 'open' } }; }), '/about');
   const out = recheck(md, results(cleanBut({ '/': [hsts], '/products/a': [hsts] })));
   assert.deepEqual(out.punch.site, []);
   assert.ok(!Object.hasOwn(out.siteStatuses, SID));
@@ -476,8 +485,8 @@ test('recheck: a site item is never brought back as page items, even once dismis
   assert.deepEqual(again.dismissed.map((d) => d.id), [SID]);
 });
 
-test('deleting a page\'s Recorded page line dismisses the page: not checked, items gone, site items no longer count it', () => {
-  const md = exported().replace('Recorded page: `/about`\n', '');
+test('deleting a page\'s section dismisses the page: not checked, items gone, site items no longer count it', () => {
+  const md = cutPage(exported(), '/about');
   const list = parseSitePunchList(md);
   assert.deepEqual([...list.visiblePages], ['/', '/products/a']);
   assert.deepEqual(pagesToCheck(list, {}), { paths: ['/', '/products/a'] });
@@ -535,8 +544,8 @@ test('page sections are known by their Recorded page line, never a heading: page
   assert.deepEqual(out.dismissed, []);
   assert.deepEqual(out.dismissedPages, []);
   assert.equal(out.punch.pages.length, 3);
-  // Deleting the "Dismissed" page's Recorded page line dismisses that page only.
-  const cut = recheck(md.replace('Recorded page: `/products/a`\n', ''), results(BASE));
+  // Deleting the "Dismissed" page's section dismisses that page only.
+  const cut = recheck(cutPage(md, '/products/a'), results(BASE));
   assert.deepEqual(cut.dismissedPages, ['/products/a']);
   assert.deepEqual(cut.punch.pages.map((p) => p.name), ['Site-wide', '']);
   assert.equal(cut.statuses[itemId('css', 'big', '/')].status, 'still');
@@ -585,4 +594,110 @@ test('round trip: a rechecked list rechecks again with statuses, dates, dismissa
   assert.deepEqual(third.siteStatuses, second.siteStatuses);
   assert.deepEqual(third.dismissed, second.dismissed);
   assert.deepEqual(pagesToCheck(parseSitePunchList(md2), {}), { paths: ['/', '/products/a', '/about'] });
+});
+
+// ---- Pages that could not be checked, and damaged page lines ----
+
+const CLEAN = { security: SEC(), css: CSS() };
+const uncheckedOf = (md) => Object.fromEntries(blockOf(md).pages.map((p) => [p.path, p.unchecked]));
+
+test('a page that could not be checked is remembered: --only another page exits 1 until that page is read', () => {
+  const md = exported({ '/': { security: SEC(hsts), css: CSS(big) }, '/products/a': { security: SEC(hsts), css: CSS(big) }, '/about': { security: SEC(hsts), css: CSS() } });
+  // 1. Everything fixed on the two pages read; /about answers 404.
+  const one = recheck(md, { ...results({ '/': CLEAN, '/products/a': { security: SEC(), css: CSS(big) } }), '/about': { error: 'the page answered 404' } });
+  assert.equal(one.exitCode, 1);
+  const md1 = written(one);
+  assert.deepEqual(uncheckedOf(md1), { '/': undefined, '/products/a': undefined, '/about': 'the page answered 404' });
+  assert.match(md1, /Recorded page: `\/about`\n\nCould not be checked last time: the page answered 404\n/);
+  assert.equal((md1.match(/Could not be checked last time/g) || []).length, 1);
+  // 2. --only the page just fixed: the rest of the list is not clear.
+  const two = recheck(md1, results({ '/products/a': CLEAN }), { only: '/products/a' });
+  assert.equal(two.statuses[itemId('css', 'big', '/products/a')].status, 'fixed');
+  assert.equal(two.exitCode, 1, '/about was never checked');
+  const md2 = written(two);
+  assert.equal(uncheckedOf(md2)['/about'], 'the page answered 404', 'carried untouched');
+  // 3. --only the start page: the same.
+  const three = recheck(md2, results({ '/': CLEAN }), { only: '/' });
+  assert.equal(three.exitCode, 1);
+  // 4. The page is read at last: cleared, and the list is clear.
+  const four = recheck(written(three), results({ '/about': CLEAN }), { only: '/about' });
+  assert.equal(four.exitCode, 0);
+  const md4 = written(four);
+  assert.deepEqual(uncheckedOf(md4), { '/': undefined, '/products/a': undefined, '/about': undefined });
+  assert.ok(!md4.includes('Could not be checked last time'));
+});
+
+test('a page with no items at all that could not be checked still leaves its mark', () => {
+  const md = exported({ '/': { css: CSS(big) }, '/products/a': { css: CSS(small) }, '/about': { css: CSS() } });
+  assert.deepEqual(Object.keys(blockOf(md).site), []);
+  const one = recheck(md, { ...results({ '/': { css: CSS() }, '/products/a': { css: CSS() } }), '/about': { error: 'the page answered 404' } });
+  assert.equal(one.exitCode, 1);
+  assert.doesNotMatch(one.summary, /can't check/, 'no item of that page exists to carry it');
+  const md1 = written(one);
+  assert.equal(uncheckedOf(md1)['/about'], 'the page answered 404');
+  assert.equal(recheck(md1, results({ '/': { css: CSS() } }), { only: '/' }).exitCode, 1);
+  // A reading pageError rejects counts the same; a dismissed page's mark does not count.
+  const bad = recheck(md, { ...results({ '/': { css: CSS() }, '/products/a': { css: CSS() } }), '/about': { reading: newReading('/about', { css: CSS() }, { status: 500 }) } });
+  assert.match(uncheckedOf(written(bad))['/about'], /^the page returned 500/);
+  const gone = recheck(cutPage(md1, '/about'), results({ '/': { css: CSS() } }), { only: '/' });
+  assert.equal(gone.exitCode, 0);
+  // A hand-edited mark that is not text is ignored.
+  const odd = reblock(md1, (b) => { b.pages[2].unchecked = { no: 1 }; });
+  assert.equal(recheck(odd, results({ '/': { css: CSS() } }), { only: '/' }).exitCode, 0);
+});
+
+test('the Recorded page line is found reformatted: emphasis, a bullet, text after the path', () => {
+  const md = exported();
+  for (const line of ['**Recorded page:** `/about`', '- Recorded page: `/about`', '* __Recorded page__: `/about` (fixed in #12)', '  _Recorded page:_ `/about` and `/other`']) {
+    const edited = md.replace('Recorded page: `/about`', line);
+    const list = parseSitePunchList(edited);
+    assert.deepEqual([...list.visiblePages], ['/', '/products/a', '/about'], line);
+    const out = recheck(edited, results(BASE));
+    assert.deepEqual(out.dismissedPages, [], line);
+    assert.equal(out.statuses[itemId('security', 'no-cache', '/about')].status, 'still', line);
+  }
+  assert.deepEqual([...parseSitePunchList(md.replace('Recorded page: `/about`', 'Was the recorded page: `/about`')).visiblePages], ['/', '/products/a']);
+});
+
+test('a page whose Recorded page line is gone but whose items are still listed is damaged, not dismissed', () => {
+  const md = exported().replace('Recorded page: `/products/a`\n', '');
+  const list = parseSitePunchList(md);
+  assert.deepEqual(pagesToCheck(list, {}), { paths: ['/', '/about'] });
+  assert.match(pagesToCheck(list, { only: '/products/a' }).error, /"Recorded page" line of \/products\/a is missing/);
+  const clean = { '/': CLEAN, '/products/a': CLEAN, '/about': CLEAN };
+  const out = recheck(md, results(clean));
+  assert.deepEqual(out.dismissedPages, []);
+  assert.deepEqual(out.dismissed, []);
+  assert.deepEqual(out.punch.pages.map((p) => p.path), ['/', '/products/a', '/about']);
+  for (const rule of ['big', 'small-targets']) {
+    assert.deepEqual(out.statuses[itemId('css', rule, '/products/a')], { status: 'cantcheck', reason: 'page line missing' });
+  }
+  assert.deepEqual(out.siteStatuses[SID]['/products/a'], { status: 'cantcheck', reason: 'page line missing' });
+  assert.equal(out.exitCode, 1, 'everything else is fixed, and still not a clean exit');
+  // Written back, the line is there again and the page rechecks as usual.
+  const md1 = written(out);
+  assert.ok(md1.includes('Recorded page: `/products/a`\n\nCould not be checked last time: page line missing'));
+  const next = recheck(md1, results(clean));
+  assert.equal(next.statuses[itemId('css', 'big', '/products/a')].status, 'fixed');
+  assert.equal(next.exitCode, 0);
+  // Line and every item line gone: dismissed.
+  let cut = md;
+  for (const rule of ['big', 'small-targets']) cut = cut.replace(`${lineWith(cut, itemId('css', rule, '/products/a'))}\n`, '');
+  const gone = recheck(cut, results(clean));
+  assert.deepEqual(gone.dismissedPages, ['/products/a']);
+  assert.equal(gone.exitCode, 0);
+});
+
+test('redirectedTo: the final path when a page ended somewhere else, a trailing slash aside', () => {
+  const at = (path, finalUrl) => {
+    const r = newReading(path, CLEAN);
+    if (finalUrl) r.log._harplus.target.finalUrl = finalUrl;
+    return r;
+  };
+  assert.equal(redirectedTo(at('/products/a'), '/products/a'), null);
+  assert.equal(redirectedTo(at('/products/a', 'http://localhost:4321/'), '/products/a'), '/');
+  assert.equal(redirectedTo(at('/about', 'http://localhost:4321/about/'), '/about'), null);
+  assert.equal(redirectedTo(at('/about/', 'http://localhost:4321/about'), '/about/'), null);
+  assert.equal(redirectedTo(at('/p?x=1', 'http://localhost:4321/p'), '/p?x=1'), '/p');
+  assert.equal(redirectedTo(at('/p?x=1', 'http://localhost:4321/p/?x=1'), '/p?x=1'), null);
 });

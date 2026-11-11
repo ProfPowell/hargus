@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureHarPlus, findings, severityCounts, summaryValue, toMarkdown } from '../extension/core/harplus.js';
 import { interstitialNotice } from '../extension/core/interstitial.js';
 import { punchItems, punchMarkdown, punchListBlocker, parsePunchList, recheckList, recheckPlugins, isLocalRecheck, pageError, pathOf, unappliedSettings } from '../extension/core/punchlist.js';
-import { listKind, parseSitePunchList, pagesToCheck, recheckSite, sitePunchMarkdown } from '../extension/core/site-punchlist.js';
+import { listKind, parseSitePunchList, pagesToCheck, recheckSite, redirectedTo, sitePunchMarkdown } from '../extension/core/site-punchlist.js';
 import { runPlugins, pluginEnabled } from '../extension/core/plugin-host.js';
 import { getPlugins, PHASE_LABELS } from '../extension/plugins/index.js';
 import { PROFILES, AREAS, scoreReading, profileFromSettings } from '../extension/core/score.js';
@@ -58,8 +58,9 @@ Options for recheck:
   after-deploy and can't-check items don't count); 1: an item still there or anything new;
   2: recording failed, a bot check, waiting or error page (400 or more), nothing matched under
   another path, the list's block is missing, or bad options; the list is then left unchanged.
-  Site list: a page that could not be checked is marked can't check and the exit code is at least 1;
-  2 when no page could be checked.
+  Site list: a page that could not be checked (an error page, or a redirect to another path) is marked
+  can't check and the exit code is at least 1 until that page is checked, --only or not; 2 when no page
+  could be checked.
   Plugins the original reading did not run stay off; on a local URL so do html-validate and
   css-validate (they upload the page) unless --settings enables them or points them at a local validator.
 
@@ -281,6 +282,9 @@ async function recheckSiteList(file, md, opts) {
         }
         const problem = interstitialNotice(reading) || pageError(reading) || punchListBlocker(reading);
         if (problem) throw new Error(problem);
+        // A page that ended on another path was not checked: its items must not read fixed from some other page.
+        const moved = redirectedTo(reading, path);
+        if (moved) throw new Error(`redirected to ${moved}`);
         results[path] = { reading };
         process.stderr.write(`✓ ${path}\n`);
       } catch (e) {
@@ -303,10 +307,11 @@ async function recheckSiteList(file, md, opts) {
   const first = Object.values(results).find((r) => r.reading)?.reading;
   for (const note of [...notes, ...unappliedSettings(want, first)]) process.stderr.write(`note: ${note}\n`);
   console.log(out.summary);
-  // A page that could not be checked leaves the site unfinished: exit 1 at least, whatever the items say.
-  const unchecked = Object.keys(results).filter((p) => results[p].error);
+  // A page that could not be checked leaves the site unfinished: the list remembers it, and the exit code is 1 at
+  // least until that page is read, whatever the items say and whichever page a later run asks for.
+  const unchecked = out.punch.pages.filter((p) => p.unchecked).map((p) => p.path);
   if (unchecked.length) process.stderr.write(`${unchecked.length} page${unchecked.length === 1 ? '' : 's'} could not be checked: ${unchecked.join(', ')}\n`);
-  process.exitCode = unchecked.length ? Math.max(1, out.exitCode) : out.exitCode;
+  process.exitCode = out.exitCode;
 }
 
 async function recheck(file, opts) {

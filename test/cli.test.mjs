@@ -520,3 +520,53 @@ test('cli recheck, site list: everything fixed on the pages read, one page unrea
   assert.match(md, /^Rechecked /m);
   assert.match(md, /can't check/);
 });
+
+test('cli recheck, site list: a page that answered 404 keeps the exit code at 1 under --only until it is checked', async () => {
+  const f = await siteFixture();
+  const { parseSitePunchList } = await import('../extension/core/site-punchlist.js');
+  const pageB = () => parseSitePunchList(readFileSync(f.listFile, 'utf8')).meta.pages.find((p) => p.path === '/b');
+  // 1. The whole list: / is fixed, /a is not, /b (no items of its own) answers 404.
+  f.put('/', []); f.put('/a', [sHsts, sBig]); f.put('/b', [sHsts], 404);
+  const one = siteRun(f);
+  assert.equal(one.status, 1, one.stderr);
+  assert.match(one.stderr, /✗ \/b: /);
+  assert.ok(pageB().unchecked, 'the block remembers the page');
+  assert.match(readFileSync(f.listFile, 'utf8'), /^Could not be checked last time: /m);
+  // 2. /a fixed and rechecked alone: /b was never checked, so not 0.
+  f.put('/a', []);
+  const two = siteRun(f, ['--only', '/a']);
+  assert.match(two.stdout, /0 still there/);
+  assert.equal(two.status, 1, two.stdout);
+  assert.match(two.stderr, /1 page could not be checked: \/b/);
+  // 3. The start page alone: the same.
+  assert.equal(siteRun(f, ['--only', '/']).status, 1);
+  assert.ok(pageB().unchecked);
+  // 4. /b answers again: the list is clear.
+  f.put('/b', []);
+  const four = siteRun(f, ['--only', '/b']);
+  assert.equal(four.status, 0, four.stderr);
+  assert.equal(pageB().unchecked, undefined);
+  assert.doesNotMatch(readFileSync(f.listFile, 'utf8'), /Could not be checked last time/);
+});
+
+test('cli recheck, site list: a page that redirects to another path is not checked', async () => {
+  const f = await siteFixture();
+  f.put('/', []); f.put('/b', []);
+  // /a answers with the home page's content: nothing found, which must not read as fixed.
+  const moved = siteReading('/a', []);
+  moved.log._harplus.target.finalUrl = `${SITE_ORIGIN}/`;
+  writeFileSync(join(f.readings, `${encodeURIComponent('/a')}.har`), JSON.stringify(moved));
+  const r = siteRun(f);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /✗ \/a: redirected to \/\n/);
+  const { parseSitePunchList } = await import('../extension/core/site-punchlist.js');
+  const meta = parseSitePunchList(readFileSync(f.listFile, 'utf8')).meta;
+  const onA = Object.values(meta.items).filter((e) => e.page === '/a');
+  assert.ok(onA.length && onA.every((e) => e.status === 'cantcheck' && e.reason === 'redirected to /'), JSON.stringify(onA));
+  assert.equal(meta.pages.find((p) => p.path === '/a').unchecked, 'redirected to /');
+  // A trailing slash added by the server is the same page.
+  const slash = siteReading('/a', []);
+  slash.log._harplus.target.finalUrl = `${SITE_ORIGIN}/a/`;
+  writeFileSync(join(f.readings, `${encodeURIComponent('/a')}.har`), JSON.stringify(slash));
+  assert.equal(siteRun(f).status, 0);
+});
