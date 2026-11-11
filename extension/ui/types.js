@@ -8,6 +8,7 @@ import { newSiteSet } from '../core/sets.js';
 import {
   initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, readStart,
 } from '../core/picks.js';
+import { suggestNames } from '../core/type-names.js';
 import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, coverageText, settingsLine, rowLabels } from './types-view.js';
 import { toast } from './render.js';
 
@@ -18,6 +19,9 @@ const ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
 let state = null; // { host, startUrl, capture, discovery, grouping, picks, shownSingles }
 let stopRequested = false;
 let recording = false;
+let canSuggest = false;
+let suggesting = false;
+const SUGGEST_LIMIT_MS = 60000;
 
 /** One page as discovery reads it: no cookies, redirects followed, HTML only. */
 async function fetchHtml(url) {
@@ -60,9 +64,58 @@ function draw(markup, { focus } = {}) {
 function renderPicker(opts) {
   const s = state;
   draw(pickerHtml({
-    host: s.host, coverage: coverageText(s.discovery, s.grouping), picks: s.picks, canSuggest: false,
+    host: s.host, coverage: coverageText(s.discovery, s.grouping), picks: s.picks, canSuggest,
     settingsLine: settingsLine(s.capture), shownSingles: s.shownSingles, unreadable: s.discovery.unreadable, runs: s.capture.runs ?? 1,
   }), opts);
+  if (suggesting) setSuggestButton();
+}
+
+function setSuggestButton() {
+  const b = $('#suggest-names');
+  if (b) { b.disabled = true; b.textContent = 'Suggesting…'; }
+}
+
+// Whether Chrome's built-in model might be there; any throw means no.
+async function modelMayExist() {
+  try { return 'LanguageModel' in self && (await LanguageModel.availability()) !== 'unavailable'; } catch { return false; }
+}
+
+// Ask the built-in model for friendlier names, from the button's click (a user gesture). The session is made here,
+// destroyed when done, and the whole thing gives up after a minute. Failure toasts and changes nothing.
+async function suggest() {
+  if (suggesting) return;
+  suggesting = true;
+  setSuggestButton();
+  const before = state.picks;
+  const titles = Object.fromEntries([state.discovery.start, ...state.discovery.pages].map((p) => [p.url, p.title]));
+  let session = null;
+  let timer;
+  let late = false; // the limit passed before the session arrived
+  try {
+    const run = (async () => {
+      const made = await LanguageModel.create();
+      if (late) { made.destroy?.(); return before; }
+      session = made;
+      return suggestNames(before, session, titles);
+    })();
+    const limit = new Promise((_, reject) => { timer = setTimeout(() => { late = true; reject(new Error('timeout')); }, SUGGEST_LIMIT_MS); });
+    const named = await Promise.race([run, limit]);
+    if (named === before) throw new Error('no names');
+    // Keep what the user did meanwhile: take a suggested name only for a row still carrying the name it had.
+    let next = state.picks;
+    for (const r of named.rows) {
+      const was = before.rows.find((b) => b.id === r.id);
+      if (was && r.name !== was.name && next.rows.find((n) => n.id === r.id)?.name === was.name) next = rename(next, r.id, r.name);
+    }
+    state.picks = next;
+  } catch {
+    toast('Names could not be suggested');
+  } finally {
+    clearTimeout(timer);
+    try { session?.destroy(); } catch { /* nothing to free */ }
+    suggesting = false;
+    renderPicker();
+  }
 }
 
 // One plain fetch of the start page when the reading holds no copy of it.
@@ -95,6 +148,7 @@ async function main() {
   const grouping = groupPages([discovery.start, ...discovery.pages], { start: startUrl });
   const reason = blockedReason(discovery, grouping);
   if (reason) { showBlocked(reason); return; }
+  canSuggest = await modelMayExist();
   state = { host, startUrl, capture: hp.capture || {}, discovery, grouping, picks: initialPicks(grouping), shownSingles: SINGLES_SHOWN };
   renderPicker({ focus: '.pk-title' });
 }
@@ -215,6 +269,7 @@ $('#app').addEventListener('click', (e) => {
     renderPicker(next ? { focus: `[data-toggle="${CSS.escape(next.id)}"]` } : undefined);
     return;
   }
+  if (e.target.closest('#suggest-names')) { suggest(); return; }
   const rec = e.target.closest('#record');
   if (rec) record(rec);
 });
