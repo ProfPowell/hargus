@@ -36,3 +36,20 @@ test('outline: structural tag paths, wrappers transparent', () => {
   assert.deepEqual(s.outline, ['article', 'article>h1', 'article>p', 'article>ul', 'aside', 'aside>h2']);
   assert.deepEqual(s.skeleton, []);
 });
+
+test('<main-nav> and <main-menu> are not <main>', () => {
+  const html = '<body><main-nav><a href="/a">menu one two</a></main-nav><main><p>one two three</p></main><main-menu>four five</main-menu><footer>x</footer></body>';
+  assert.equal(pageSignals(html, 'https://s.test/').words, 3);
+  // No <main> at all: the custom elements are ordinary content of the body.
+  assert.equal(pageSignals('<body><main-nav>menu</main-nav><div><p>one two</p></div></body>', 'https://s.test/').words, 3);
+  assert.equal(pageSignals('<body><MAIN class="x"><p>one two</p></MAIN ></body>', 'https://s.test/').words, 2);
+});
+
+test('isShell: a thin outline too, so a class-less page with structure is not a shell', () => {
+  const few = '<main><h1>Gallery</h1><figure><img src="a.jpg" alt=""></figure><h2>More</h2><p>See also</p><ul><li>x</li></ul></main>';
+  const s = pageSignals(few, 'https://s.test/g');
+  assert.ok(s.words < 40 && s.skeleton.length < 5 && s.outline.length >= 5);
+  assert.equal(isShell(s), false);
+  assert.equal(isShell(pageSignals('<main><h1>Loading</h1><p>Please wait</p></main>', 'https://s.test/')), true);
+  assert.equal(isShell({ words: 3, skeleton: [] }), true, 'signals without an outline (older data) read as before');
+});

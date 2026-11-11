@@ -1,6 +1,7 @@
 // Page types for one site: pages whose layout skeletons are alike form a type, the rest are one-of-a-kind pages.
-// Grouping uses the skeleton (or the outline, for pages without class names) alone; kind, names and the start page's language versions are read around it. Every
-// step sorts by path first, so the same pages in any order give the same result.
+// Grouping uses the skeleton (or the outline, for pages without class names) alone; kind, names and the start page's
+// language versions are read around it. Every step sorts by path first, so the same pages in any order give the same
+// result.
 
 import { isShell } from './page-signals.js';
 
@@ -63,6 +64,9 @@ export function trimSiteName(title, homeTitle) {
 function titleCase(segment) {
   return segment.split('-').filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
 }
+
+// "en" of "en-GB"; '' when the page names no language.
+const primaryLang = (lang) => String(lang || '').trim().toLowerCase().split(/[-_]/)[0];
 
 function segmentsOf(path) {
   return path.split('/').filter(Boolean);
@@ -146,9 +150,12 @@ export function groupPages(pages, { start }) {
     || { url: start, path: new URL(start).pathname.replace(/\/+$/, '') || '/', title: '', words: 0, linkShare: 0, formShare: 0, skeleton: [], hreflang: [] };
   const rest = sorted.filter((p) => p !== home && urlKey(p.url) !== startKey);
 
+  // A language version looks like the start page and shows it is another language: the start page lists it as
+  // hreflang, or its path is a language code and its lang differs. /faq or /pro with the start page's lang is a page.
   const hreflang = new Set((home.hreflang || []).map(urlKey));
+  const otherLang = (p) => !!primaryLang(p.lang) && !!primaryLang(home.lang) && primaryLang(p.lang) !== primaryLang(home.lang);
   const isLanguageVersion = (p) => pageSimilarity(p, home) >= THRESHOLD
-    && (hreflang.has(urlKey(p.url)) || (segmentsOf(p.path).length === 1 && LANGUAGE_SEGMENT.test(segmentsOf(p.path)[0])));
+    && (hreflang.has(urlKey(p.url)) || (segmentsOf(p.path).length === 1 && LANGUAGE_SEGMENT.test(segmentsOf(p.path)[0]) && otherLang(p)));
   const languages = rest.filter(isLanguageVersion);
   const startRow = { ...row([home], home.title || titleCase(segmentsOf(home.path).at(-1) || '') || home.path), languageVersions: languages.map((p) => p.url) };
 

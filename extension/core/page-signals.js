@@ -48,11 +48,13 @@ function removeElements(html, names) {
   return out + html.slice(last);
 }
 
+// From the first <name> to the last </name>. The tag name is matched whole: <main-nav> is not <main>.
 function innerOf(html, name) {
-  const open = new RegExp(`<${name}\\b[^>]*>`, 'i').exec(html);
+  const open = new RegExp(`<${name}(?![a-z0-9-])[^>]*>`, 'i').exec(html);
   if (!open) return null;
   const from = open.index + open[0].length;
-  const close = html.toLowerCase().lastIndexOf(`</${name}`);
+  let close = -1;
+  for (const m of html.matchAll(new RegExp(`</${name}(?![a-z0-9-])`, 'gi'))) close = m.index;
   return html.slice(from, close > from ? close : undefined);
 }
 
@@ -209,7 +211,8 @@ export function pageSignals(html, url) {
   };
 }
 
-// An empty app shell: almost no words and almost no layout structure.
+// An empty app shell: almost no words and almost no layout structure, by class names and by outline alike (a
+// class-less page with real structure is a page).
 export function isShell(signals) {
-  return signals.words < 40 && signals.skeleton.length < 5;
+  return signals.words < 40 && signals.skeleton.length < 5 && (signals.outline ?? []).length < 5;
 }

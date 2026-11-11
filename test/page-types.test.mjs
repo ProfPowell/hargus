@@ -45,7 +45,7 @@ test('two types that are moderately alike merge; a lone page needs the full thre
   assert.deepEqual(g.singles.map((s) => s.id), ['/lone']);
 });
 test('language versions fold under the start page', () => {
-  const g = groupPages([sig('/', ['h','i','j']), sig('/ja', ['h','i','j']), sig('/zh-hans', ['h','i','j']), sig('/blog', ['h','i','j'])], { start: 'https://s.test/' });
+  const g = groupPages([sig('/', ['h','i','j']), sig('/ja', ['h','i','j'], { lang: 'ja' }), sig('/zh-hans', ['h','i','j'], { lang: 'zh-Hans' }), sig('/blog', ['h','i','j'])], { start: 'https://s.test/' });
   assert.deepEqual(g.start.languageVersions, ['https://s.test/ja', 'https://s.test/zh-hans']);
   assert.deepEqual(g.singles.map((s) => s.id), ['/blog']);   // "blog" is not a language code
 });
@@ -117,4 +117,33 @@ test('pageSimilarity: outline only when both pages are sparse in classes', () =>
   assert.equal(pageSimilarity(a, b), 1);
   assert.equal(pageSimilarity(a, c), 0);
   assert.equal(pageSimilarity({ skeleton: [] }, { skeleton: [] }), 0);
+});
+
+// ---- Template-heavy sites (final review, I6) ----
+
+const words = (n) => 'word '.repeat(n);
+const doc = (title, body, lang = 'en') => `<html lang="${lang}"><head><title>${title}</title></head><body>${body}</body></html>`;
+const typesOf = (g) => g.types.map((t) => t.members.map((u) => new URL(u).pathname));
+
+test('a path that looks like a language code is a language version only with another lang, or hreflang', () => {
+  const layout = (lang) => doc('Acme', `<main><div class="hero wide"><h1>Acme</h1><p>${words(60)}</p></div><div class="features grid"><section class="feature">${words(30)}</section></div><div class="cta band">${words(10)}</div></main>`, lang);
+  const pages = [['/', 'en'], ['/faq', 'en'], ['/pro', 'en'], ['/ja', 'ja'], ['/de', 'en-US'], ['/fr', '']].map(([path, lang]) => pageSignals(layout(lang), `https://s.test${path}`));
+  const g = groupPages(pages, { start: 'https://s.test/' });
+  assert.deepEqual(g.start.languageVersions, ['https://s.test/ja']);
+  assert.deepEqual(typesOf(g), [['/de', '/faq', '/fr', '/pro']], 'the same lang (or none) is an ordinary page');
+  // en-GB against en is one language: the primary subtag decides.
+  const gb = groupPages([pageSignals(layout('en'), 'https://s.test/'), pageSignals(layout('en-GB'), 'https://s.test/uk')], { start: 'https://s.test/' });
+  assert.deepEqual(gb.start.languageVersions, []);
+});
+
+test('class-less pages with real structure are not empty shells, however few their words', () => {
+  const gallery = (t) => doc(t, `<main><h1>${t}</h1><figure><img src="a.jpg" alt=""><figcaption>One</figcaption></figure><figure><img src="b.jpg" alt=""></figure><h2>More</h2><p>See also</p><ul><li><a href="/">Home</a></li></ul></main>`);
+  const article = (t) => doc(t, `<main><article><h1>${t}</h1><p>${words(200)}</p></article></main>`);
+  const pages = [pageSignals(doc('Home', `<main><h1>Home</h1><p>${words(50)}</p></main>`), 'https://s.test/'),
+    ...['a', 'b', 'c'].map((p) => pageSignals(gallery(p), `https://s.test/gallery/${p}`)),
+    ...['x', 'y'].map((p) => pageSignals(article(p), `https://s.test/posts/${p}`))];
+  assert.ok(pages[1].words < 40 && pages[1].skeleton.length === 0, 'a gallery page is short and class-less');
+  const g = groupPages(pages, { start: 'https://s.test/' });
+  assert.equal(g.shell, false);
+  assert.deepEqual(typesOf(g), [['/gallery/a', '/gallery/b', '/gallery/c'], ['/posts/x', '/posts/y']]);
 });
