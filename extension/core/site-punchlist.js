@@ -333,8 +333,9 @@ const cantCheck = (reason, prev) => {
  * on the page's path); a page with an error (or a reading pageError rejects) marks its items can't check; a page not in
  * `results`, or not `only`, keeps every stored status. Site-wide items keep one status per page: still when the page
  * has the finding, else what phase 1 gives a missing item; never demoted to page items, and never added back to a page.
- * A finding new on every checked page (at least two, without `only`) is one new site-wide item ({ page: SITE_SCOPE,
- * item, pages }); others are new under their page ({ page, item }). Returns what sitePunchMarkdown takes: { set (its
+ * A finding new on every listed page, all read without error (at least two, without `only`), is one new site-wide
+ * item ({ page: SITE_SCOPE, item, pages }); others are new under their page ({ page, item }). A damaged entry (a site
+ * item without listed pages, a page item on an unknown page) is kept as can't check, never dropped or fixed. Returns what sitePunchMarkdown takes: { set (its
  * start URL and coverage), punch, statuses, siteStatuses, added, dismissed, dismissedPages, summary, exitCode }.
  * exitCode 1 when any item, or any page of a site-wide item, is still there or unchecked, or anything is new; else 0.
  */
@@ -349,7 +350,10 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
   const dismissed = new Map(dismissedList(meta.dismissed).map((d) => [d.id, d.title]));
   const titleOf = (entry) => (typeof entry?.item?.title === 'string' ? entry.item.title : '');
   const siteEntries = Object.entries(meta.site);
-  const siteKeys = new Set(siteEntries.filter(([, e]) => usableItem(e?.item)).map(([, e]) => keyOf(e.item)));
+  const storedPages = (entry) => (isObj(entry?.pages) ? Object.keys(entry.pages) : []);
+  // The site-wide keys each page answers for: only the site items stored with that page.
+  const siteKeysOn = (path) => new Set(siteEntries.filter(([, e]) => usableItem(e?.item) && storedPages(e).includes(path))
+    .map(([, e]) => keyOf(e.item)));
 
   // What each page rechecked this run gave: { reading, counts (findings per key) } or { error }.
   const checked = new Map();
@@ -379,6 +383,7 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
       for (const d of out.dismissed) if (!dismissed.has(d.id)) dismissed.set(d.id, d.title);
       items.push(...out.items);
       Object.assign(statuses, out.statuses);
+      const siteKeys = siteKeysOn(p.path);
       addedOn.set(p.path, out.added.filter((i) => !siteKeys.has(keyOf(i)) && !dismissed.has(siteItemId(i))));
     } else {
       for (const [id, entry] of Object.entries(entries)) {
@@ -395,6 +400,15 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
       stands: Array.isArray(p.stands) ? p.stands : [], items,
     });
   }
+  // A page item whose page is neither listed nor dismissed is damaged: kept, as can't check, under the first page. Its
+  // stand-in (no plugin) stays damaged on every later recheck, so it can never read fixed.
+  const known = new Set([...livePaths, ...dismissedPages]);
+  for (const [id, entry] of Object.entries(meta.items)) {
+    if (!pages.length || (typeof entry?.page === 'string' && known.has(entry.page)) || dismissed.has(id)) continue;
+    if (!visibleIds.has(id)) { dismissed.set(id, titleOf(entry)); continue; }
+    pages[0].items.push(damagedItem(id, entry?.item));
+    statuses[id] = cantCheck('list entry damaged', blockStatus(isObj(entry) ? entry : null));
+  }
 
   const site = [];
   const siteStatuses = {};
@@ -402,15 +416,21 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
     if (dismissed.has(id)) continue;
     if (!visibleIds.has(id)) { dismissed.set(id, titleOf(entry)); continue; }
     const stored = isObj(entry?.pages) ? entry.pages : {};
-    const paths = livePaths.filter((p) => Object.hasOwn(stored, p));
-    if (!paths.length) continue; // every page it was on is dismissed
+    const was = storedPages(entry);
+    if (was.length && was.every((p) => dismissedPages.includes(p))) continue; // every page it was on is dismissed
+    let paths = livePaths.filter((p) => Object.hasOwn(stored, p));
+    // Its pages are missing or none is listed: damaged, kept as can't check on every listed page.
+    const lost = !paths.length;
+    if (lost) paths = livePaths;
+    if (!paths.length) continue;
     const ok = usableItem(entry?.item);
     const item = ok ? { id, ...entry.item } : damagedItem(id, entry?.item);
     const byPage = {};
     for (const path of paths) {
       const prev = blockStatus(stored[path]);
       const c = checked.get(path);
-      if (!c) byPage[path] = prev;
+      if (lost) byPage[path] = cantCheck('list entry damaged', prev);
+      else if (!c) byPage[path] = prev;
       else if (c.error || !ok) byPage[path] = cantCheck(c.error || 'list entry damaged', prev);
       else byPage[path] = itemStatus(c.reading, item, { hit: c.counts.has(keyOf(item)), isLocal, held, fixedSince: earlierFix(prev), today });
     }
@@ -418,10 +438,11 @@ export function recheckSite(list, results = {}, { base, local = false, now = Dat
     siteStatuses[id] = byPage;
   }
 
-  // New findings: one site-wide item when new, once, on every page read this run (two or more, all pages rechecked).
+  // New findings: one site-wide item when new, once, on every listed page, each read without error this run (two or
+  // more); otherwise new under each page that has it. A page not read could still have it.
   const added = [];
   const read = livePaths.filter((p) => checked.get(p)?.reading);
-  if (only == null && read.length >= 2) {
+  if (only == null && read.length >= 2 && read.length === livePaths.length) {
     for (const it of addedOn.get(read[0])) {
       const k = keyOf(it);
       if (!read.every((p) => checked.get(p).counts.get(k) === 1 && addedOn.get(p).some((x) => keyOf(x) === k))) continue;

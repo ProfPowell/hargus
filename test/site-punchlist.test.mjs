@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { pluginReading } from './helpers.mjs';
 import { newSiteSet } from '../extension/core/sets.js';
-import { itemId, BLOCK_LINE, punchItems, punchMarkdown, parsePunchList } from '../extension/core/punchlist.js';
+import { itemId, BLOCK_LINE, blockLine, punchItems, punchMarkdown, parsePunchList } from '../extension/core/punchlist.js';
 import {
   SITE_SCOPE, siteItemId, sitePunch, sitePunchMarkdown, siteBlocker, listKind, parseSitePunchList, pagesToCheck, recheckSite,
 } from '../extension/core/site-punchlist.js';
@@ -399,6 +399,70 @@ test('recheck: a finding new on every checked page is one site item; on one page
 
   const only = recheck(md, results(plus), { only: '/about' });
   assert.deepEqual(only.added.map((x) => [x.page, x.item.id]), [['/about', itemId('css', 'fresh', '/about')]]);
+});
+
+test('recheck: a finding new on the pages read is never site-wide while another page was not read', () => {
+  const md = exported();
+  const withFresh = { '/': { ...BASE['/'], css: CSS(big, fresh) }, '/products/a': { ...BASE['/products/a'], css: CSS(big, small, fresh) } };
+  const res404 = { ...results(withFresh), '/about': { error: 'the page answered 404' } };
+  for (const res of [res404, results(withFresh)]) {
+    const out = recheck(md, res);
+    assert.deepEqual(out.added.map((x) => [x.page, x.item.id]), [
+      ['/', itemId('css', 'fresh', '/')], ['/products/a', itemId('css', 'fresh', '/products/a')],
+    ]);
+  }
+  // Next time it is gone from those two pages but on the page left out: reported there, never "fixed" everywhere.
+  const md1 = written(recheck(md, res404));
+  const out = recheck(md1, results({ ...BASE, '/about': { ...BASE['/about'], css: CSS(fresh) } }));
+  assert.equal(out.statuses[itemId('css', 'fresh', '/')].status, 'fixed');
+  assert.deepEqual(out.added.map((x) => [x.page, x.item.id]), [['/about', itemId('css', 'fresh', '/about')]]);
+  assert.equal(out.exitCode, 1);
+});
+
+/** `md` with its block changed by `fn`. */
+const reblock = (md, fn) => {
+  const lines = md.trimEnd().split('\n');
+  const block = blockOf(md);
+  fn(block);
+  return `${[...lines.slice(0, -1), blockLine(block)].join('\n')}\n`;
+};
+const cleanBut = (extra = {}) => ({
+  '/': { security: SEC(...(extra['/'] || [])), css: CSS() },
+  '/products/a': { security: SEC(...(extra['/products/a'] || [])), css: CSS() },
+  '/about': { security: SEC(...(extra['/about'] || [])), css: CSS() },
+});
+
+test('recheck: a site entry with no pages is kept as can\'t check, and its finding still counts', () => {
+  const md = reblock(exported(), (b) => { for (const s of Object.values(b.site)) s.pages = {}; });
+  const out = recheck(md, results(cleanBut({ '/': [hsts], '/products/a': [hsts], '/about': [hsts] })));
+  assert.deepEqual(out.siteStatuses[SID], Object.fromEntries(['/', '/products/a', '/about'].map((p) => [p, { status: 'cantcheck', reason: 'list entry damaged' }])));
+  assert.equal(out.exitCode, 1, 'the finding is still on every page: never a clean exit');
+  assert.ok(out.added.length > 0);
+  // With the finding gone everywhere the entry still reads can't check, never fixed.
+  const gone = recheck(md, results(cleanBut()));
+  assert.equal(gone.siteStatuses[SID]['/'].status, 'cantcheck');
+});
+
+test('recheck: a site entry whose pages are all dismissed is dropped; its finding on other pages is reported', () => {
+  const md = reblock(exported(), (b) => { b.site[SID].pages = { '/about': { status: 'open' } }; }).replace('Recorded page: `/about`\n', '');
+  const out = recheck(md, results(cleanBut({ '/': [hsts], '/products/a': [hsts] })));
+  assert.deepEqual(out.punch.site, []);
+  assert.ok(!Object.hasOwn(out.siteStatuses, SID));
+  assert.ok(!out.dismissed.some((d) => d.id === SID));
+  assert.equal(out.exitCode, 1);
+  assert.equal(out.added.length, 1);
+  assert.deepEqual(out.added[0].pages, ['/', '/products/a']);
+});
+
+test('recheck: a page item whose page is unknown is kept as can\'t check, never fixed', () => {
+  const cacheId = itemId('security', 'no-cache', '/about');
+  const md = reblock(exported(), (b) => { b.items[cacheId].page = '/nowhere'; });
+  const out = recheck(md, results(cleanBut({ '/about': [cache] })));
+  assert.deepEqual(out.statuses[cacheId], { status: 'cantcheck', reason: 'list entry damaged' });
+  assert.ok(out.punch.pages[0].items.some((i) => i.id === cacheId));
+  assert.equal(out.exitCode, 1, 'the finding is still there: never a clean exit');
+  const gone = recheck(written(recheck(md, results(cleanBut()))), results(cleanBut()));
+  assert.equal(gone.statuses[cacheId].status, 'cantcheck', 'still damaged on the next recheck, never fixed');
 });
 
 test('recheck: a site item is never brought back as page items, even once dismissed', () => {
