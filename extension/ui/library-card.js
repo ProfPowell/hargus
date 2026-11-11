@@ -47,7 +47,8 @@ function progressLine(round, noun = 'site') {
   return `Recording · ${finished} of ${rs.length} ${noun}s finished`;
 }
 
-const KIND_PILL = {
+/** A page kind's pill class and word; anything else is "unclear" (kind-none). */
+export const KIND_PILL = {
   section: ['kind-section', 'section page'], content: ['kind-content', 'content page'], form: ['kind-form', 'form page'],
 };
 

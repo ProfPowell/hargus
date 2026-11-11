@@ -585,6 +585,55 @@ body { font-family: var(--font-sans); font-size: 13px; }
   .add-menu .btn { text-align: left; overflow-wrap: anywhere; }
   .empty { text-align: center; padding: 4rem 1rem; color: var(--ink-2); }
 
+  /* ---------- find page types (types.html) ---------- */
+  .types main { padding: 1.25rem; display: grid; gap: var(--sp-4); max-width: 1200px; margin-inline: auto; }
+  .pk-title:focus { outline: none; }
+  /* The coverage box and the record bar share their border and inline padding, so their buttons end on the same edge. */
+  .pk-cover, .pk-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3) var(--sp-5);
+    padding: var(--sp-3) var(--sp-4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-2);
+  }
+  .pk-cover p, .pk-bar p { flex: 1 1 20rem; max-width: 72ch; }
+  .pk-cover .btn, .pk-bar .btn { flex: none; }
+  .pk-bar { position: sticky; inset-block-end: 0; border-color: var(--line-strong); }
+  .pk-quiet { font-size: var(--fs-xs); color: var(--ink-2); }
+  .pk-wrap { overflow-x: auto; }
+  .pk-table { width: 100%; border-collapse: collapse; }
+  /* Rows are tall (16px) with 28px between columns. */
+  .pk-table :is(td, th[scope="col"]) { padding: var(--sp-4) calc(var(--sp-5) + var(--sp-1)) var(--sp-4) 0; text-align: start; vertical-align: top; }
+  .pk-table td { border-bottom: 1px solid var(--line); }
+  .pk-table :is(td, th):first-child { padding-inline-start: var(--sp-3); }
+  .pk-table :is(td, th):last-child { padding-inline-end: var(--sp-3); }
+  .pk-table th[scope="col"] { padding-block: var(--sp-2); font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); border-bottom: 1px solid var(--line-strong); }
+  .pk-table :is(td, th).pk-n { text-align: end; font-variant-numeric: tabular-nums; }
+  .pk-table .pk-check { width: 1%; }
+  .pk-check input { margin: 0.2rem 0 0; }
+  .pk-grp th { padding: var(--sp-5) var(--sp-3) var(--sp-1); text-align: start; }
+  .pk-row.off { color: var(--ink-2); }
+  .pk-namecell { min-width: 14rem; }
+  .pk-name { font-size: var(--fs-md); font-weight: 600; overflow-wrap: anywhere; }
+  .pk-rename { min-width: 24px; min-height: 24px; background: none; border: 0; padding: 0 var(--sp-1); color: var(--ink-3); cursor: pointer; font-size: var(--fs-xs); }
+  .pk-rename:hover { color: var(--accent); }
+  .pk-rename-in { width: min(100%, 24rem); font-weight: 600; }
+  .pk-note { margin-top: var(--sp-1); font-size: var(--fs-xs); color: var(--ink-2); }
+  .pk-members summary { cursor: pointer; list-style: none; }
+  .pk-members summary::-webkit-details-marker { display: none; }
+  .pk-paths { margin: var(--sp-2) 0 0; padding-inline-start: var(--sp-4); font: var(--fs-xs)/1.6 var(--font-mono); overflow-wrap: anywhere; }
+  .pk-page { min-width: 16rem; }
+  .pk-path { font: var(--fs-xs)/1.6 var(--font-mono); overflow-wrap: anywhere; }
+  .pk-acts { margin-top: var(--sp-1); font-size: var(--fs-xs); }
+  .pk-acts + .pk-path { margin-top: var(--sp-2); }
+  .pk-dot { color: var(--ink-3); }
+  /* Links, and the buttons and selects that read as links: the accent, underlined (5.8:1 light, 10.3:1 dark on --bg). */
+  .pk-link, .pk-linkbtn, .pk-select { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+  .pk-linkbtn { background: none; border: 0; padding: 0; cursor: pointer; font-size: var(--fs-xs); }
+  .pk-select { background: transparent; border: 0; border-bottom: 1px solid currentColor; padding: 0; border-radius: 0; font-size: var(--fs-xs); cursor: pointer; field-sizing: content; max-width: 14rem; }
+  .pk-select option { color: var(--ink); background: var(--surface); }
+  :is(.pk-link, .pk-linkbtn, .pk-select):hover, .pk-members summary:hover .pk-link { color: var(--accent-hover); }
+  .pk-unread ul { list-style: none; padding: 0; margin-top: var(--sp-2); display: grid; gap: var(--sp-1); }
+  .pk-progress, .pk-blocked { display: grid; gap: var(--sp-3); justify-items: start; padding-block: var(--sp-6); }
+  .pk-progress progress { width: min(100%, 32rem); accent-color: var(--accent); }
+
   /* ---------- reading ---------- */
   details.plugin > .content > * { min-width: 0; }
   @media (max-width: 600px) {

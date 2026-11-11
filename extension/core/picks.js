@@ -1,0 +1,88 @@
+// The picker's state for Find page types: which rows are ticked, their names and the example pages to record.
+// Pure; every function returns new objects, and a change it refuses returns the picks it was given.
+
+import { mainEntry, resourceType, bodyText } from './har-util.js';
+
+export const NAME_MAX = 80;
+const SECONDS_PER_PAGE = 20;
+
+const pickRow = (row, group, on) => ({
+  id: row.id, group, name: row.name, generatedName: row.name, kind: row.kind, members: [...row.members],
+  examples: [row.example], on,
+  ...(row.languageVersions ? { languageVersions: [...row.languageVersions] } : {}),
+});
+
+/** Start row on and locked, types on with their one example, one-of-a-kind pages off. */
+export function initialPicks(grouping) {
+  return {
+    rows: [
+      pickRow(grouping.start, 'start', true),
+      ...grouping.types.map((r) => pickRow(r, 'type', true)),
+      ...grouping.singles.map((r) => pickRow(r, 'single', false)),
+    ],
+  };
+}
+
+// The picks with one row changed by fn; fn returning null refuses the change.
+function withRow(picks, id, fn) {
+  const i = picks.rows.findIndex((r) => r.id === id);
+  if (i < 0) return picks;
+  const next = fn(picks.rows[i]);
+  if (!next) return picks;
+  return { ...picks, rows: picks.rows.map((r, j) => (j === i ? next : r)) };
+}
+
+/** Tick or untick a row; the start row stays ticked. */
+export const toggle = (picks, id) => withRow(picks, id, (r) => (r.group === 'start' ? null : { ...r, on: !r.on }));
+
+/** Rename a row: trimmed, whitespace collapsed, at most 80 characters; an empty name restores the generated one. */
+export function rename(picks, id, name) {
+  const clean = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX).trim();
+  return withRow(picks, id, (r) => ({ ...r, name: clean || r.generatedName }));
+}
+
+/** Replace example `index` with another of the row's pages. */
+export function setExample(picks, id, index, url) {
+  return withRow(picks, id, (r) => {
+    if (!r.members.includes(url) || !(index in r.examples) || r.examples.some((e, i) => e === url && i !== index)) return null;
+    return { ...r, examples: r.examples.map((e, i) => (i === index ? url : e)) };
+  });
+}
+
+/** Record one more of the row's pages. */
+export function addExample(picks, id, url) {
+  return withRow(picks, id, (r) => (r.members.includes(url) && !r.examples.includes(url) ? { ...r, examples: [...r.examples, url] } : null));
+}
+
+/** Stop recording example `index`; a row always keeps one. */
+export function removeExample(picks, id, index) {
+  return withRow(picks, id, (r) => (r.examples.length > 1 && index in r.examples ? { ...r, examples: r.examples.filter((_, i) => i !== index) } : null));
+}
+
+/** A URL's path as the picker shows it: no trailing slash, the root as "/", any query kept. */
+export function pathOf(url) {
+  try {
+    const u = new URL(url);
+    return (u.pathname.replace(/\/+$/, '') || '/') + u.search;
+  } catch { return String(url); }
+}
+
+/** One SitePage per example of the start row and each ticked row, in display order. */
+export function pagesToRecord(picks) {
+  const rows = [...picks.rows.filter((r) => r.group === 'start'), ...picks.rows.filter((r) => r.group !== 'start' && r.on)];
+  return rows.flatMap((r) => r.examples.map((url) => ({
+    url, path: pathOf(url), name: r.name, kind: r.kind, typeId: r.group === 'type' ? r.id : null,
+    stands: r.members.filter((m) => !r.examples.includes(m)),
+    ...(r.group === 'start' ? { start: true } : {}),
+  })));
+}
+
+/** Minutes a round of `count` pages takes at about 20 seconds a page per run; at least 1. */
+export const estimateMinutes = (count, runs) => Math.max(1, Math.round(count * SECONDS_PER_PAGE * runs / 60));
+
+/** The starting page's HTML as the reading holds it (its main document's body), or null when it has none. */
+export function startHtml(reading) {
+  const entry = mainEntry(reading);
+  if (!entry || resourceType(entry) !== 'document') return null;
+  return bodyText(entry) || null;
+}
