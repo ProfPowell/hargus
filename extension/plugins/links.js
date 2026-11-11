@@ -4,7 +4,7 @@
 import { siteOf } from '../core/har-util.js';
 import { groupBroken, groupFinding } from '../core/broken.js';
 
-const SKIP = /log-?out|sign-?out|logoff|delete|remove|unsubscribe/i;
+export const SKIP = /log-?out|sign-?out|logoff|delete|remove|unsubscribe/i;
 const CONTENT_LIMIT = 5000; // Content's per-list cap on link targets (MAX_LINK_TARGETS in content.js)
 const DEFAULT_MAX = 2500; // links checked unless the user raises (or removes, with 0) the limit
 const CONCURRENCY = 12;

@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeLink, candidates, discover, unreadableReason, coverageLine, MAX_PAGES, GAP_MS } from '../extension/core/discover.js';
+import { pageSignals } from '../extension/core/page-signals.js';
+
+const BASE = 'https://s.test/';
+const body = (words = 200) => `<html><head><title>Page</title></head><body><main><p>${'word '.repeat(words)}</p></main></body></html>`;
+const linksTo = (...paths) => paths.map((p) => `<a href="${p}">x</a>`).join('');
+const startPage = (...paths) => `<html><body><main><p>${'word '.repeat(200)}</p>${linksTo(...paths)}</main></body></html>`;
+
+// A fake site from a { url: html } map; records calls and how many fetches overlap.
+function fakeSite(map, { status = {}, redirect = {} } = {}) {
+  const calls = [];
+  const state = { inFlight: 0, maxInFlight: 0 };
+  const fetchPage = async (url) => {
+    calls.push(url);
+    state.maxInFlight = Math.max(state.maxInFlight, ++state.inFlight);
+    await Promise.resolve();
+    state.inFlight--;
+    const html = url in map ? map[url] : null;
+    return { status: status[url] ?? (url in map ? 200 : 404), url: redirect[url] || url, html };
+  };
+  return { fetchPage, calls, state };
+}
+
+test('constants', () => {
+  assert.equal(MAX_PAGES, 100);
+  assert.equal(GAP_MS, 500);
+});
+
+test('normalizeLink folds the ways one page is linked', () => {
+  const b = 'https://S.test/dir/';
+  for (const h of ['/a', '/a/', '/a#x', '/a?utm=1', 'https://s.test/a/index.html', '//S.TEST/a']) assert.equal(normalizeLink(h, b), 'https://s.test/a');
+  for (const h of ['mailto:a@b.c', 'https://other.test/a', '/f.pdf', '/account/logout', 'javascript:void(0)']) assert.equal(normalizeLink(h, b), null);
+  assert.equal(normalizeLink('/', b), 'https://s.test/');
+  assert.equal(normalizeLink('/index.php', b), 'https://s.test/');
+});
+
+test('candidates: unique, start page removed, nav first', () => {
+  const html = '<html><body><header><nav><a href="/a">A</a></nav></header><main><a href="/b">B</a><a href="/b/">B again</a>'
+    + '<a href="/">home</a><a href="/a#x">A again</a><a href="/c?x=1">C</a></main></body></html>';
+  const out = candidates(pageSignals(html, BASE));
+  assert.deepEqual(out, [
+    { url: 'https://s.test/a', nav: true },
+    { url: 'https://s.test/b', nav: false },
+    { url: 'https://s.test/c', nav: false },
+  ]);
+});
+
+test('discover reads one at a time with a gap, caps at max, counts coverage', async () => {
+  const urls = ['a', 'b', 'c', 'd', 'e', 'f'].map((p) => `https://s.test/${p}`);
+  const site = fakeSite(Object.fromEntries(urls.map((u) => [u, body()])));
+  const sleeps = [];
+  const progress = [];
+  const d = await discover({
+    startUrl: BASE, startHtml: startPage('/a', '/b', '/c', '/d', '/e', '/f'), fetchPage: site.fetchPage,
+    sleep: async (ms) => { sleeps.push(ms); }, onProgress: (p) => progress.push(p), max: 4,
+  });
+  assert.deepEqual(site.calls, urls.slice(0, 4));
+  assert.equal(site.state.maxInFlight, 1);
+  assert.deepEqual(sleeps, [500, 500, 500]);
+  assert.deepEqual([d.linked, d.read, d.notRead, d.stoppedBy, d.blocked], [6, 4, 2, null, false]);
+  assert.equal(d.pages.length, 4);
+  assert.equal(d.start.url, BASE);
+  assert.deepEqual(progress.map((p) => [p.done, p.total]), [[1, 4], [2, 4], [3, 4], [4, 4]]);
+  assert.equal(progress[0].url, urls[0]);
+});
+
+test('discover stops on 429 and on Stop', async () => {
+  const map = Object.fromEntries(['a', 'b', 'c', 'd'].map((p) => [`https://s.test/${p}`, body()]));
+  const start = startPage('/a', '/b', '/c', '/d');
+  const limited = fakeSite(map, { status: { 'https://s.test/c': 429 } });
+  const d = await discover({ startUrl: BASE, startHtml: start, fetchPage: limited.fetchPage, sleep: async () => {} });
+  assert.equal(limited.calls.length, 3);
+  assert.equal(d.stoppedBy, 'rate-limit');
+  assert.equal(d.read, 2);
+  assert.equal(d.notRead, 1);
+  assert.match(coverageLine(d), /Stopped early: the site asked HARgus to slow down\.$/);
+
+  const site = fakeSite(map);
+  const u = await discover({ startUrl: BASE, startHtml: start, fetchPage: site.fetchPage, sleep: async () => {}, stopped: () => site.calls.length >= 2 });
+  assert.equal(site.calls.length, 2);
+  assert.equal(u.stoppedBy, 'user');
+  assert.equal(u.read, 2);
+  assert.equal(u.notRead, 2);
+  assert.match(coverageLine(u), / Stopped early\.$/);
+});
+
+test('unreadable pages are listed with a reason and never grouped', async () => {
+  const map = {
+    'https://s.test/ok': body(),
+    'https://s.test/pdfish': null,
+    'https://s.test/away': body(),
+    'https://s.test/login': '<html><head><title>Welcome</title></head><body><main><p>hello</p><input type="password"></main></body></html>',
+  };
+  const site = fakeSite(map, { status: { 'https://s.test/pdfish': 200 }, redirect: { 'https://s.test/away': 'https://other.test/x' } });
+  const d = await discover({ startUrl: BASE, startHtml: startPage('/ok', '/missing', '/pdfish', '/away', '/login'), fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.deepEqual(d.pages.map((p) => p.url), ['https://s.test/ok']);
+  assert.deepEqual(d.unreadable, [
+    { url: 'https://s.test/missing', reason: 'answered 404' },
+    { url: 'https://s.test/pdfish', reason: 'not an HTML page' },
+    { url: 'https://s.test/away', reason: 'redirected to another site' },
+    { url: 'https://s.test/login', reason: 'sign-in or bot check' },
+  ]);
+  assert.equal(d.blocked, true); // 4 of 5 requested came back unreadable
+});
+
+test('unreadableReason: bot-check titles, long pages with a form, and network errors in discover', async () => {
+  const bot = '<html><head><title>Just a moment...</title></head><body><main><p>checking</p></main></body></html>';
+  assert.equal(unreadableReason({ status: 200, url: 'https://s.test/a', html: bot }, 'https://s.test/a'), 'sign-in or bot check');
+  const long = `<html><head><title>Sign in</title></head><body><main><p>${'word '.repeat(400)}</p><input type="password"></main></body></html>`;
+  assert.equal(unreadableReason({ status: 200, url: 'https://s.test/a', html: long }, 'https://s.test/a'), null);
+  assert.equal(unreadableReason({ status: 503, url: 'https://s.test/a', html: bot }, 'https://s.test/a'), 'answered 503');
+  const d = await discover({
+    startUrl: BASE, startHtml: startPage('/a'), sleep: async () => {},
+    fetchPage: async () => { throw new Error('net down'); },
+  });
+  assert.equal(d.read, 0);
+  assert.equal(d.unreadable.length, 1);
+  assert.equal(d.unreadable[0].url, 'https://s.test/a');
+});
+
+test('a page that redirects to one already read is dropped, not listed twice', async () => {
+  const site = fakeSite({ 'https://s.test/a': body(), 'https://s.test/b': body() }, { redirect: { 'https://s.test/b': 'https://s.test/a' } });
+  const d = await discover({ startUrl: BASE, startHtml: startPage('/a', '/b'), fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.deepEqual(d.pages.map((p) => p.url), ['https://s.test/a']);
+  assert.deepEqual(d.unreadable, []);
+});
+
+test('blocked: most candidates are sign-in pages', async () => {
+  const login = '<html><head><title>Sign in</title></head><body><main><input type="password"></main></body></html>';
+  const map = {
+    'https://s.test/a': body(), 'https://s.test/b': body(),
+    'https://s.test/c': login, 'https://s.test/d': login, 'https://s.test/e': login, 'https://s.test/f': login,
+  };
+  const site = fakeSite(map);
+  const d = await discover({ startUrl: BASE, startHtml: startPage('/a', '/b', '/c', '/d', '/e', '/f'), fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.equal(d.blocked, true);
+  assert.equal(d.read, 2);
+  assert.equal(d.unreadable.length, 4);
+
+  // Fewer than 5 requested is never "blocked".
+  const few = await discover({ startUrl: BASE, startHtml: startPage('/c', '/d', '/e', '/f'), fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.equal(few.blocked, false);
+});
+
+test('further counts links beyond the candidates once', async () => {
+  const map = {
+    'https://s.test/a': body() + linksTo('/a', '/b', '/x', '/y/', '/'),
+    'https://s.test/b': body() + linksTo('/x', '/y', '/z#frag', '/w.pdf', '/a'),
+  };
+  const site = fakeSite(map);
+  const d = await discover({ startUrl: BASE, startHtml: startPage('/a', '/b'), fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.equal(d.further, 3); // x, y, z: not the start page, not a or b, each once
+});
+
+test('coverageLine wording', () => {
+  assert.equal(coverageLine({ read: 70, linked: 94, further: 362, stoppedBy: null }), 'Read 70 of 94 pages linked from the starting page. 362 more pages are one click further and were not looked at.');
+  assert.equal(coverageLine({ read: 3, linked: 3, further: 0, stoppedBy: null }), 'Read 3 of 3 pages linked from the starting page.');
+});
