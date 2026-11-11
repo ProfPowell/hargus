@@ -187,9 +187,10 @@ it for good; dismissed items are listed at the end of the file.
 
 ### A whole site
 
-To fix a whole site, not one page, start from a site set: **Find page types on this site**
-reads the start page and the pages it links to, and groups them into types. Pick the types to
-record, record them, then export **Punch list for fixing** from the site card.
+To fix a whole site, not one page, start from a one-page reading of it: the **Find page types on
+this site** button on the reading page reads that page and the pages it links to, and groups them
+into types. Pick the types to record, record them, then export **Site punch list (.md)** from the
+site's card under **Sets**.
 
 Those pages are read with plain requests, without cookies. When a site refuses them, or builds
 its pages in the browser, HARgus offers **Read these pages in tabs instead**: slower, as each
@@ -210,9 +211,13 @@ path. `--only <path>` rechecks one page; the others keep their marks. `--path` a
 are for single pages; `--readings <dir>` takes saved readings, one `<encoded path>.har` for each
 page. Page types are not found again on a recheck: the list's pages are the pages.
 
-A page that cannot be checked is marked can't check, and the exit code is at least **1**. Exit
-**2** means no page could be checked, the list's block is unreadable, or an option is wrong; the
-file is then left unchanged.
+A page that cannot be checked (it answered with an error, or redirected to another path) is
+marked can't check, and the list remembers it: the exit code is at least **1** until that page is
+checked, with `--only` too. Exit **2** means no page could be checked, the list's block is
+unreadable, or an option is wrong; the file is then left unchanged.
+
+A page that failed to record is listed under **Not recorded** and is not rechecked. To include
+it, record the set again and export a fresh list.
 
 ## Extend it
 

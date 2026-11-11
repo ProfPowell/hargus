@@ -1124,9 +1124,13 @@ test('help text: 250-600 words, names every area and verdict word', async () => 
   const { AREAS, VERDICT } = await import('../extension/core/score.js');
   const text = String(helpOverlay()).replace(/<[^>]+>/g, ' ').replace(/&[a-z#0-9]+;/g, ' ');
   const words = text.split(/\s+/).filter(Boolean).length;
-  assert.ok(words >= 250 && words <= 771, `${words} words`); // 771 after the reading-in-tabs sentence (33 words), 738 after the "Find page types" section (63 words), 675 after the "Punch list" section (about 62 words); 400 until the "Not used during load" section (about 60 words), 450 until the "Runs" section (59 words), 509 until the cost of an extra run (7 words), 516 until the slow-page worst case (9 words), 525 until the "Comparing sites" section (75 words)
+  assert.ok(words >= 250 && words <= 810, `${words} words`); // 810 after the start point, button name, exit code and not-recorded corrections to "Find page types" (39 words), 771 after the reading-in-tabs sentence (33 words), 738 after the "Find page types" section (63 words), 675 after the "Punch list" section (about 62 words); 400 until the "Not used during load" section (about 60 words), 450 until the "Runs" section (59 words), 509 until the cost of an extra run (7 words), 516 until the slow-page worst case (9 words), 525 until the "Comparing sites" section (75 words)
   assert.match(text, /within 3 points/);
   assert.match(text, /same scoring profile/);
+  assert.match(text, /On a one-page reading, Find page types on this site reads that page/, 'where the feature starts');
+  assert.match(text, /export Site punch list from the site's card/, "the card's button by its name");
+  assert.match(text, /keeps the exit code at 1/);
+  assert.match(text, /listed under Not recorded and is not rechecked/);
   assert.match(text, /adds work during load/);
   assert.match(text, /menus, forms and later pages/);
   assert.match(text, /don't compare with readings taken without it/);

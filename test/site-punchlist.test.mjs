@@ -164,6 +164,8 @@ test('sitePunchMarkdown: header, sections in order, page lines, block', () => {
   assert.ok(md.includes('A fix to a page type\'s template should clear the item on every page of that type: after it rechecks ' +
     'as fixed on the recorded page, spot-check one of the pages it stands for.'));
   assert.match(md, /--only <path>/);
+  assert.ok(md.includes('1: something is, or a page could not be checked (it stays 1 until that page is checked); 2: no page could be checked.'));
+  assert.ok(md.includes('A page under **Not recorded** failed to record and is not rechecked: export a fresh list to include it.'));
   const order = ['## How to use this list', '## Site-wide', '## Home', '## Product page', '## Not recorded'].map((h) => md.indexOf(`\n${h}\n`));
   assert.ok(order.every((i) => i > 0), String(order));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
@@ -700,4 +702,23 @@ test('redirectedTo: the final path when a page ended somewhere else, a trailing 
   assert.equal(redirectedTo(at('/about/', 'http://localhost:4321/about'), '/about/'), null);
   assert.equal(redirectedTo(at('/p?x=1', 'http://localhost:4321/p'), '/p?x=1'), '/p');
   assert.equal(redirectedTo(at('/p?x=1', 'http://localhost:4321/p/?x=1'), '/p?x=1'), null);
+});
+
+test('a page recorded with a trailing slash is listed, scoped and rechecked at that path', async () => {
+  const { initialPicks, toggle, pagesToRecord } = await import('../extension/core/picks.js');
+  const u = (path) => `${ORIGIN}${path}`;
+  const picks = toggle(initialPicks({
+    start: { id: '/', name: 'Home', kind: 'section', members: [u('/')], example: u('/') }, types: [],
+    singles: [{ id: '/about', name: 'About', kind: 'content', members: [u('/about/')], example: u('/about/') }], shell: false,
+  }), '/about');
+  const pages = pagesToRecord(picks);
+  const found = { '/': { css: CSS(big) }, '/about/': { css: CSS(small) } };
+  const md = exported(found, { pages });
+  assert.ok(md.includes('Recorded page: `/about/`'));
+  assert.deepEqual(blockOf(md).pages.map((p) => p.path), ['/', '/about/']);
+  assert.equal(blockOf(md).items[itemId('css', 'small-targets', '/about/')].page, '/about/');
+  assert.deepEqual(pagesToCheck(parseSitePunchList(md), {}), { paths: ['/', '/about/'] });
+  const out = recheck(md, results({ '/': { css: CSS() }, '/about/': { css: CSS() } }));
+  assert.equal(out.statuses[itemId('css', 'small-targets', '/about/')].status, 'fixed');
+  assert.equal(out.exitCode, 0);
 });

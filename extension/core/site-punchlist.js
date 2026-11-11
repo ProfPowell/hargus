@@ -90,13 +90,14 @@ function howTo() {
     '',
     '`--url` takes scheme and host only. Add `--only <path>` to recheck one page, `--local` if the host is not seen as ' +
       'local, `--settings <file>` for validator endpoints, keys and plugin options. Exit 0: nothing still there or new; ' +
-      '1: something is; 2: could not check.',
+      '1: something is, or a page could not be checked (it stays 1 until that page is checked); 2: no page could be checked.',
     '',
     'Site-wide items were found on every recorded page and are rechecked on each. A fix to a page type\'s template ' +
       'should clear the item on every page of that type: after it rechecks as fixed on the recorded page, spot-check ' +
       'one of the pages it stands for.',
     '',
     'Deleting an item line dismisses it for good; deleting a whole page section stops that page being rechecked. ' +
+      'A page under **Not recorded** failed to record and is not rechecked: export a fresh list to include it. ' +
       'Setup, once, in the HARgus folder: `npm install` and `npx playwright install chromium`.',
   ];
 }
