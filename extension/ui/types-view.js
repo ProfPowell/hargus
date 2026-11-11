@@ -12,8 +12,11 @@ const LANGUAGES_SHOWN = 3;
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+export const START_UNREADABLE = 'HARgus could not read the starting page, so it cannot find the pages it links to.';
+
 /** Why the picker cannot help on this site, or null when it can. */
 export function blockedReason(discovery, grouping) {
+  if (discovery.blocked && discovery.linked === 0) return START_UNREADABLE; // the tab could not read the start page
   if (discovery.blocked) return 'HARgus could not tell page types apart on this site: most pages answered with a sign-in page or a bot check.';
   if (grouping.shell) return 'HARgus could not tell page types apart on this site: its pages are built in the browser.';
   return null;
@@ -121,21 +124,28 @@ export function pickerHtml({ host, coverage, picks, canSuggest = false, settings
   </div>`;
 }
 
-/** Discovery under way: how many linked pages are read, the one being read, and Stop. */
-export function discoveringHtml({ done = 0, total = 0, url = '' } = {}) {
+/** Discovery under way: how many linked pages are read, the one being read, and Stop. `via: 'tabs'` on the tab route. */
+export function discoveringHtml({ done = 0, total = 0, url = '', via = 'fetch' } = {}) {
+  const tabs = via === 'tabs';
+  let line;
+  if (!total) line = tabs ? 'Reading the starting page in a tab…' : 'Reading the starting page…';
+  else if (tabs) line = `Reading pages in a tab · ${done} of ${total}`;
+  else line = html`Reading linked page ${done} of ${total}: <span class="pk-path">${pathOf(url)}</span>`;
   return html`<section class="pk-progress">
     <h1 class="pk-title">Finding page types</h1>
-    <p role="status">${total ? html`Reading linked page ${done} of ${total}: <span class="pk-path">${pathOf(url)}</span>` : 'Reading the starting page…'}</p>
+    <p role="status">${line}</p>
     <progress max="${total || 1}" value="${total ? done : 0}" aria-label="Pages read"></progress>
     <button class="btn" type="button" id="stop-discovery">Stop</button>
   </section>`;
 }
 
-/** No picker: why, and the way back. */
-export function blockedHtml(reason) {
+/** No picker: why, the offer to read the pages in tabs when plain requests failed, and the way back. */
+export function blockedHtml(reason, { offerTabs = false } = {}) {
   return html`<section class="pk-blocked">
     <h1 class="pk-title">Find page types</h1>
     <p>${reason}</p>
+    ${offerTabs ? html`<div class="pk-offer"><button class="btn primary" type="button" id="read-in-tabs" aria-describedby="read-in-tabs-note">Read these pages in tabs instead</button>
+      <p class="pk-quiet" id="read-in-tabs-note">Slower. Each page opens fully in a background tab, as you, signed in if you are.</p></div>` : ''}
     <p><a href="library.html">Back to readings</a></p>
   </section>`;
 }

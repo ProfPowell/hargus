@@ -2598,6 +2598,96 @@ async function main() {
       }
     }
 
+    // 9. Reading in tabs. /guarded/ answers only page loads, so plain requests end at the blocked message and its offer;
+    // the tab route reads the same pages and finds the article type. /app/ is built in the browser: plain requests see
+    // empty shells, the tab sees the filled pages. No tab is left open afterwards, after Stop too. Views are off, as in 8.
+    {
+      const tt = Date.now();
+      const saved = await sw.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+      try {
+        await page2.evaluate(async (s) => {
+          const { DEFAULTS } = await import('/browser/settings.js');
+          const views = Object.fromEntries(Object.keys(DEFAULTS.capture.views).map((k) => [k, false]));
+          await chrome.storage.local.set({ settings: { ...s, capture: { ...s.capture, views, keyboardWalk: false, focusCheck: false } } });
+        }, saved);
+        const readingOf = async (url) => {
+          await page.goto(url);
+          await page.waitForLoadState('load');
+          const id = await sw.evaluate((t) => globalThis.harplus.capture(t, { mode: 'reload' }), tabId);
+          await waitDone(id);
+          return id;
+        };
+        // Find page types by plain requests, up to the offer. The picker's console logs the refused requests: expected.
+        const offerFor = async (id) => {
+          const from = errors.length;
+          await page2.goto(extUrl(`ui/types.html?reading=${encodeURIComponent(id)}`));
+          await page2.waitForSelector('#read-in-tabs', { timeout: 60_000 });
+          const others = errors.splice(from).filter((e) => !/status of 403/.test(e));
+          errors.push(...others);
+          assert.equal(await page2.locator('#read-in-tabs').textContent(), 'Read these pages in tabs instead');
+          assert.equal(await page2.locator('#read-in-tabs-note').textContent(), 'Slower. Each page opens fully in a background tab, as you, signed in if you are.');
+          return (await page2.locator('.pk-blocked > p').first().textContent()).trim();
+        };
+        const open = () => context.pages().length;
+        const tabsBack = async (n, when) => {
+          for (const until = Date.now() + 5000; open() !== n && Date.now() < until;) await new Promise((res) => setTimeout(res, 100));
+          assert.equal(open(), n, `no tab left open ${when}: ${context.pages().map((p) => p.url()).join(', ')}`);
+        };
+        const rowOf = (group) => page2.locator(`tr.pk-row[data-group="${group}"]`);
+
+        const idG = await readingOf(`${base}/guarded/`);
+        assert.match(await offerFor(idG), /sign-in page or a bot check/, 'plain requests to /guarded/ are refused');
+
+        // While a set records, the debugger is taken: the offer says to wait and opens nothing.
+        const tabs = open();
+        await page2.evaluate(() => {
+          const real = chrome.runtime.sendMessage.bind(chrome.runtime);
+          chrome.runtime.sendMessage = async (m) => (m?.type === 'harplus:set-status' ? { running: 'some-set' } : real(m));
+        });
+        await page2.click('#read-in-tabs');
+        await page2.locator('.toast', { hasText: 'Wait for the recording to finish' }).waitFor();
+        assert.equal(open(), tabs, 'no tab opened while a set records');
+        assert.equal(await page2.locator('#read-in-tabs').isEnabled(), true, 'the offer stays');
+
+        // The tab route on /guarded/: every page loads in one background tab, the picker finds the article type.
+        await offerFor(idG);
+        await page2.click('#read-in-tabs');
+        await page2.waitForFunction(() => /Reading (the starting page|pages) in a tab/.test(document.querySelector('.pk-progress [role=status]')?.textContent));
+        await page2.waitForSelector('#record', { timeout: 90_000 });
+        await tabsBack(tabs, 'after the tab route');
+        assert.equal(await rowOf('type').count(), 1, 'one page type');
+        assert.match(await rowOf('type').locator('.pk-name').textContent(), /Articles/, 'the article type');
+        assert.equal((await rowOf('type').locator('.pk-n').textContent()).trim(), '2', 'the type stands for both articles');
+        assert.equal(await page2.locator('.pk-cover p').textContent(),
+          'Read 5 of 6 pages linked from the starting page. Found 1 type and 2 one-of-a-kind pages.', 'the coverage line');
+        assert.match(await page2.locator('.pk-unread li').textContent(), /\/guarded\/gone.*answered 404/, 'the dead link, read in the tab');
+
+        // Stop part-way through the tab route: the tab is closed too.
+        await offerFor(idG);
+        await page2.click('#read-in-tabs');
+        await page2.waitForFunction(() => /^Reading pages in a tab · [1-5] of 6$/.test(document.querySelector('.pk-progress [role=status]')?.textContent), null, { timeout: 60_000 });
+        await page2.click('#stop-discovery');
+        await page2.waitForSelector('#record, .pk-blocked', { timeout: 60_000 });
+        await tabsBack(tabs, 'after Stop');
+        if (await page2.locator('#record').count()) assert.match(await page2.locator('.pk-cover p').textContent(), /Stopped early\. Found /, 'the coverage says it stopped');
+
+        // /app/: built in the browser for plain requests; in the tab, one type of two pages and one single.
+        const idA = await readingOf(`${base}/app/`);
+        assert.match(await offerFor(idA), /built in the browser/, 'plain requests see empty shells');
+        const tabsA = open(); // the reading opened its own page
+        await page2.click('#read-in-tabs');
+        await page2.waitForSelector('#record', { timeout: 90_000 });
+        await tabsBack(tabsA, 'after the tab route on /app/');
+        assert.equal(await rowOf('type').count(), 1, 'one type');
+        assert.equal((await rowOf('type').locator('.pk-n').textContent()).trim(), '2', 'of two pages');
+        assert.equal(await rowOf('single').count(), 1, 'and one single');
+        assert.equal(await rowOf('single').locator('.pk-name').textContent(), 'Help');
+        log('reading in tabs passed', `${Date.now() - tt} ms`);
+      } finally {
+        await sw.evaluate(async (s) => chrome.storage.local.set({ settings: s }), saved);
+      }
+    }
+
     assert.deepEqual(errors, [], `page errors:\n${errors.join('\n')}`);
     log(`all e2e checks passed — artifacts in ${OUT}`);
   } finally {

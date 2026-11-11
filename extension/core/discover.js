@@ -6,6 +6,9 @@ import { SKIP } from '../plugins/links.js';
 
 export const MAX_PAGES = 100;
 export const GAP_MS = 500;
+// Reading in a tab: a page that has not loaded in TAB_LOAD_MS cannot be read; once loaded, TAB_SETTLE_MS for its scripts.
+export const TAB_LOAD_MS = 20_000;
+export const TAB_SETTLE_MS = 1_000;
 
 const NOT_HTML = /\.(?:pdf|jpe?g|png|gif|webp|svg|zip|mp4|mp3|docx?|xlsx?|pptx?|css|js|json|xml|ico)$/i;
 const BOT_TITLE = /just a moment|attention required|access denied|verify you are human|sign in|log in/i;
@@ -59,11 +62,39 @@ export function coverageLine(d) {
   return line;
 }
 
+/** Whether to offer reading the pages in tabs: only after plain requests, when they could not read the site. */
+export function shouldOfferTabs({ startFailed, discovery, grouping, via }) {
+  return via === 'fetch' && !!(startFailed || discovery?.blocked || grouping?.shell);
+}
+
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Reads the start page's candidates one at a time, `gapMs` apart, and returns what was read and what was not. */
-export async function discover({ startUrl, startHtml, fetchPage, sleep = defaultSleep, stopped = () => false, onProgress, max = MAX_PAGES, gapMs = GAP_MS }) {
-  const start = pageSignals(startHtml, startUrl);
+// One page through fetchPage: its result, or why it cannot be read (a thrown error may carry its own reason).
+async function readPage(fetchPage, url) {
+  let result;
+  try { result = await fetchPage(url); } catch (e) { return { result: null, reason: e?.reason || 'request failed' }; }
+  return { result, reason: unreadableReason(result, url) };
+}
+
+/**
+ * Reads the start page's candidates one at a time, `gapMs` apart, and returns what was read and what was not.
+ * With `startViaFetchPage` the start page is read through `fetchPage` too (so every page comes one way); when it cannot
+ * be read, nothing else is requested and the result is blocked.
+ */
+export async function discover({ startUrl, startHtml, startViaFetchPage = false, fetchPage, sleep = defaultSleep, stopped = () => false, onProgress, max = MAX_PAGES, gapMs = GAP_MS }) {
+  let start;
+  if (startViaFetchPage) {
+    const { result, reason } = await readPage(fetchPage, startUrl);
+    if (reason) {
+      return {
+        start: pageSignals('', startUrl), pages: [], unreadable: [{ url: startUrl, reason }],
+        linked: 0, read: 0, notRead: 0, further: 0, stoppedBy: reason === 'answered 429' ? 'rate-limit' : null, blocked: true,
+      };
+    }
+    start = pageSignals(result.html, result.url || startUrl);
+  } else {
+    start = pageSignals(startHtml, startUrl);
+  }
   const cands = candidates(start);
   const self = normalizeLink(start.url, start.url);
   const known = new Set([self, ...cands.map((c) => c.url)]);
@@ -77,17 +108,15 @@ export async function discover({ startUrl, startHtml, fetchPage, sleep = default
 
   for (const c of cands.slice(0, max)) {
     if (stopped()) { stoppedBy = 'user'; break; }
-    if (requested) await sleep(gapMs);
+    if (requested || startViaFetchPage) await sleep(gapMs);
     requested++;
-    let result;
-    try { result = await fetchPage(c.url); } catch { result = null; }
+    const { result, reason } = await readPage(fetchPage, c.url);
     onProgress?.({ done: requested, total, url: c.url });
     if (result?.status === 429) {
       unreadable.push({ url: c.url, reason: 'answered 429' });
       stoppedBy = 'rate-limit';
       break;
     }
-    const reason = result ? unreadableReason(result, c.url) : 'request failed';
     if (reason) { unreadable.push({ url: c.url, reason }); continue; }
     const final = normalizeLink(result.url, result.url) || c.url;
     if (seen.has(final)) continue;

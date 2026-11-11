@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, settingsLine, coverageText, rowLabels } from '../extension/ui/types-view.js';
+import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, settingsLine, coverageText, rowLabels, START_UNREADABLE } from '../extension/ui/types-view.js';
 import { initialPicks, toggle } from '../extension/core/picks.js';
 
 const u = (p) => `https://s.test${p}`;
@@ -87,6 +87,27 @@ test('discoveringHtml and blockedHtml', () => {
   assert.match(d, /\/blog\/x/);
   assert.match(d, /id="stop-discovery"/);
   assert.match(String(blockedHtml('Nope <x>')), /Nope &lt;x&gt;/);
+});
+
+test('blockedHtml: the offer to read pages in tabs, only when asked for', () => {
+  const plain = String(blockedHtml('Nope'));
+  assert.doesNotMatch(plain, /read-in-tabs/);
+  assert.doesNotMatch(String(blockedHtml('Nope', { offerTabs: false })), /read-in-tabs/);
+  const offer = String(blockedHtml('Nope', { offerTabs: true }));
+  assert.match(offer, /<button[^>]*id="read-in-tabs"[^>]*>Read these pages in tabs instead<\/button>/);
+  assert.ok(offer.includes('Slower. Each page opens fully in a background tab, as you, signed in if you are.'));
+});
+
+test('discoveringHtml: the tab route says so', () => {
+  const d = String(discoveringHtml({ done: 12, total: 40, url: u('/blog/x'), via: 'tabs' }));
+  assert.match(d, /Reading pages in a tab · 12 of 40/);
+  assert.match(d, /id="stop-discovery"/);
+  assert.match(String(discoveringHtml({ via: 'tabs' })), /Reading the starting page in a tab…/);
+});
+
+test('blockedReason: a starting page the tab could not read', () => {
+  assert.equal(blockedReason({ blocked: true, linked: 0 }, { shell: false }), START_UNREADABLE);
+  assert.match(START_UNREADABLE, /could not read the starting page/);
 });
 
 test('blockedReason: blocked discovery and shell sites show no picker', () => {

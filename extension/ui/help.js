@@ -61,7 +61,7 @@ export function helpOverlay() {
     </section>
     <section>
       <h3>Find page types on this site</h3>
-      <p>On a site set, Find page types reads the start page and the pages it links to, one click deep, and groups them into types such as product or article. Record the types you pick, then export a site punch list: findings every page has are site-wide, the rest sit under their page. Run hargus recheck with the site address to check them all again.</p>
+      <p>On a site set, Find page types reads the start page and the pages it links to, one click deep, and groups them into types such as product or article. Record the types you pick, then export a site punch list: findings every page has are site-wide, the rest sit under their page. Run hargus recheck with the site address to check them all again. If a site refuses those reads or builds its pages in the browser, you can read the pages in tabs instead: slower, and each page loads as you, signed in if you are.</p>
     </section>
     <section>
       <h3>Comparing sites</h3>

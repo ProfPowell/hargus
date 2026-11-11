@@ -2,20 +2,24 @@
 // the user pick which to record as a site set. Markup comes from types-view.js; this file loads, fetches and wires.
 
 import { getReading, saveSet, deleteSet } from '../browser/store.js';
-import { discover, GAP_MS } from '../core/discover.js';
+import { discover, shouldOfferTabs, GAP_MS } from '../core/discover.js';
+import { openTabReader } from '../browser/tab-reader.js';
 import { groupPages } from '../core/page-types.js';
 import { newSiteSet } from '../core/sets.js';
 import {
   initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, readStart, siteSettings,
 } from '../core/picks.js';
 import { suggestNames } from '../core/type-names.js';
-import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, coverageText, settingsLine, rowLabels } from './types-view.js';
+import {
+  pickerHtml, discoveringHtml, blockedHtml, blockedReason, coverageText, settingsLine, rowLabels, START_UNREADABLE,
+} from './types-view.js';
 import { toast } from './render.js';
 
 const $ = (s) => document.querySelector(s);
 const SINGLES_SHOWN = 6;
 const ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
 
+let site = null; // { reading, host, startUrl }: what discovery starts from, on either route
 let state = null; // { host, startUrl, capture, discovery, grouping, picks, shownSingles }
 let stopRequested = false;
 let recording = false;
@@ -30,14 +34,27 @@ async function fetchHtml(url) {
   return { status: res.status, url: res.url, html };
 }
 
-/** How discovery reads a page. The one place to choose another way of reading pages. */
-function pageFetcher() {
-  return fetchHtml;
+let tabReader = null; // the background tab of the tab route, while it is open
+let leaving = false; // the picker page is going away (pagehide)
+
+/** How discovery reads a page: plain requests, or (`via: 'tabs'`) a background tab, opened here and closed by closeTab. */
+async function pageFetcher(via) {
+  if (via !== 'tabs') return fetchHtml;
+  const reader = await openTabReader();
+  if (leaving) { await reader.close(); throw new Error('the page was closed'); } // closed while the tab opened
+  tabReader = reader;
+  return reader.fetchPage;
 }
 
-/** The page shown when there is no picker to offer. The one place to add a way forward. */
-function showBlocked(reason) {
-  draw(blockedHtml(reason));
+async function closeTab() {
+  const r = tabReader;
+  tabReader = null;
+  await r?.close();
+}
+
+/** The page shown when there is no picker to offer; `offerTabs` adds the way forward through a background tab. */
+function showBlocked(reason, offerTabs = false) {
+  draw(blockedHtml(reason, { offerTabs }), offerTabs ? { focus: '#read-in-tabs' } : undefined);
 }
 
 // The control with focus as a selector that finds it again after a redraw.
@@ -137,21 +154,51 @@ async function main() {
   $('#appbar-title').textContent = host;
   document.title = `Page types on ${host} — HARgus`;
 
+  site = { reading, host, startUrl };
   draw(discoveringHtml());
   const html = await readStart({ reading, startUrl, fetchStart, sleep, gapMs: GAP_MS });
-  if (!html) { showBlocked('HARgus could not read the starting page, so it cannot find the pages it links to.'); return; }
+  if (!html) { showBlocked(START_UNREADABLE, shouldOfferTabs({ startFailed: true, via: 'fetch' })); return; }
+  await findTypes('fetch', html);
+}
 
-  const discovery = await discover({
-    startUrl, startHtml: html, fetchPage: pageFetcher(), stopped: () => stopRequested,
-    onProgress: (p) => { if (!stopRequested) draw(discoveringHtml(p)); },
-  });
+// Discovery, read all one way (`via`: 'fetch' or 'tabs'), then the picker or the page saying why there is none.
+async function findTypes(via, startHtml) {
+  const { reading, host, startUrl } = site;
+  stopRequested = false;
+  draw(discoveringHtml({ via }));
+  let discovery;
+  try {
+    discovery = await discover({
+      startUrl, startHtml, startViaFetchPage: via === 'tabs', fetchPage: await pageFetcher(via), stopped: () => stopRequested,
+      onProgress: (p) => { if (!stopRequested) draw(discoveringHtml({ ...p, via })); },
+    });
+  } finally {
+    await closeTab();
+  }
   const grouping = groupPages([discovery.start, ...discovery.pages], { start: startUrl });
   const reason = blockedReason(discovery, grouping);
-  if (reason) { showBlocked(reason); return; }
+  if (reason) { showBlocked(reason, shouldOfferTabs({ discovery, grouping, via })); return; }
   canSuggest = await modelMayExist();
   state = { host, startUrl, capture: siteSettings(reading), discovery, grouping, picks: initialPicks(grouping), shownSingles: SINGLES_SHOWN };
   renderPicker({ focus: '.pk-title' });
 }
+
+// The offer on the blocked page. The debugger has one user at a time: not while a set is recording.
+async function readInTabs(btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  let running = null;
+  try { running = (await chrome.runtime.sendMessage({ type: 'harplus:set-status' }))?.running ?? null; } catch { /* no worker: nothing records */ }
+  if (running != null) { toast('Wait for the recording to finish'); btn.disabled = false; return; }
+  findTypes('tabs').catch(failed);
+}
+
+function failed(err) {
+  draw(blockedHtml(`Finding page types failed: ${err?.message || err}`));
+}
+
+// Leaving the page closes the tab too.
+addEventListener('pagehide', () => { leaving = true; closeTab(); });
 
 function update(picks, focus) {
   if (picks === state.picks) return;
@@ -254,6 +301,8 @@ $('#app').addEventListener('click', (e) => {
     e.target.closest('#stop-discovery').disabled = true;
     return;
   }
+  const tabs = e.target.closest('#read-in-tabs');
+  if (tabs) { readInTabs(tabs); return; }
   if (!state) return;
   const rn = e.target.closest('[data-rename]');
   if (rn) { startRename(rn); return; }
@@ -282,6 +331,4 @@ $('#app').addEventListener('change', (e) => {
   else if (t.dataset.add != null) update(addExample(state.picks, t.dataset.add, t.value));
 });
 
-main().catch((err) => {
-  draw(blockedHtml(`Finding page types failed: ${err?.message || err}`));
-});
+main().catch(failed);

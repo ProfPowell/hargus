@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeLink, candidates, discover, unreadableReason, coverageLine, MAX_PAGES, GAP_MS } from '../extension/core/discover.js';
+import { normalizeLink, candidates, discover, unreadableReason, coverageLine, shouldOfferTabs, MAX_PAGES, GAP_MS, TAB_LOAD_MS, TAB_SETTLE_MS } from '../extension/core/discover.js';
 import { pageSignals } from '../extension/core/page-signals.js';
 
 const BASE = 'https://s.test/';
@@ -152,6 +152,58 @@ test('further counts links beyond the candidates once', async () => {
   const site = fakeSite(map);
   const d = await discover({ startUrl: BASE, startHtml: startPage('/a', '/b'), fetchPage: site.fetchPage, sleep: async () => {} });
   assert.equal(d.further, 3); // x, y, z: not the start page, not a or b, each once
+});
+
+test('tab route constants', () => {
+  assert.equal(TAB_LOAD_MS, 20_000);
+  assert.equal(TAB_SETTLE_MS, 1_000);
+});
+
+test('startViaFetchPage: the start page is read through fetchPage first, counted as neither linked nor read', async () => {
+  const site = fakeSite({ [BASE]: startPage('/a', '/b'), 'https://s.test/a': body(), 'https://s.test/b': body() });
+  const sleeps = [];
+  const progress = [];
+  const d = await discover({
+    startUrl: BASE, startHtml: startPage('/ignored'), startViaFetchPage: true, fetchPage: site.fetchPage,
+    sleep: async (ms) => { sleeps.push(ms); }, onProgress: (p) => progress.push([p.done, p.total]),
+  });
+  assert.deepEqual(site.calls, [BASE, 'https://s.test/a', 'https://s.test/b']);
+  assert.equal(site.state.maxInFlight, 1);
+  assert.deepEqual(sleeps, [500, 500], 'a gap after the start page and between pages');
+  assert.deepEqual([d.linked, d.read, d.notRead, d.blocked], [2, 2, 0, false]);
+  assert.equal(d.start.url, BASE);
+  assert.deepEqual(progress, [[1, 2], [2, 2]]);
+});
+
+test('startViaFetchPage: an unreadable start page ends discovery as blocked, no candidate requested', async () => {
+  const site = fakeSite({ [BASE]: startPage('/a', '/b') }, { status: { [BASE]: 403 } });
+  const d = await discover({ startUrl: BASE, startViaFetchPage: true, fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.deepEqual(site.calls, [BASE]);
+  assert.equal(d.blocked, true);
+  assert.deepEqual(d.pages, []);
+  assert.deepEqual(d.unreadable, [{ url: BASE, reason: 'answered 403' }]);
+  assert.equal(d.linked, 0);
+  assert.equal(d.start.url, BASE);
+
+  const thrown = await discover({ startUrl: BASE, startViaFetchPage: true, sleep: async () => {}, fetchPage: async () => { throw new Error('gone'); } });
+  assert.deepEqual(thrown.unreadable, [{ url: BASE, reason: 'request failed' }]);
+});
+
+test('a fetch that fails with a reason lists that reason', async () => {
+  const late = Object.assign(new Error('did not finish loading'), { reason: 'did not finish loading' });
+  const d = await discover({ startUrl: BASE, startHtml: startPage('/a'), sleep: async () => {}, fetchPage: async () => { throw late; } });
+  assert.deepEqual(d.unreadable, [{ url: 'https://s.test/a', reason: 'did not finish loading' }]);
+});
+
+test('shouldOfferTabs: after plain requests that failed, never after the tab route', () => {
+  const ok = { discovery: { blocked: false }, grouping: { shell: false } };
+  assert.equal(shouldOfferTabs({ startFailed: true, via: 'fetch' }), true);
+  assert.equal(shouldOfferTabs({ discovery: { blocked: true }, grouping: { shell: false }, via: 'fetch' }), true);
+  assert.equal(shouldOfferTabs({ discovery: { blocked: false }, grouping: { shell: true }, via: 'fetch' }), true);
+  assert.equal(shouldOfferTabs({ ...ok, via: 'fetch' }), false);
+  for (const failed of [{ startFailed: true }, { discovery: { blocked: true } }, { grouping: { shell: true } }]) {
+    assert.equal(shouldOfferTabs({ ...failed, via: 'tabs' }), false);
+  }
 });
 
 test('coverageLine wording', () => {

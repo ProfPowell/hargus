@@ -191,6 +191,10 @@ To fix a whole site, not one page, start from a site set: **Find page types on t
 reads the start page and the pages it links to, and groups them into types. Pick the types to
 record, record them, then export **Punch list for fixing** from the site card.
 
+Those pages are read with plain requests, without cookies. When a site refuses them, or builds
+its pages in the browser, HARgus offers **Read these pages in tabs instead**: slower, as each
+page opens fully in one background tab, and the pages load as you, signed in if you are.
+
 The list has one section for each recorded page, and a **Site-wide** section for findings that
 every recorded page has. Fix a site-wide item once, in the shared template or header. Each
 site-wide item is marked on every page. A page stands for the pages of its type, so after a fix

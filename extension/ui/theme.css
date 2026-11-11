@@ -638,6 +638,7 @@ body { font-family: var(--font-sans); font-size: 13px; }
   .pk-unread ul { list-style: none; padding: 0; margin-top: var(--sp-2); display: grid; gap: var(--sp-1); }
   .pk-progress, .pk-blocked { display: grid; gap: var(--sp-3); justify-items: start; padding-block: var(--sp-6); }
   .pk-progress progress { width: min(100%, 32rem); accent-color: var(--accent); }
+  .pk-offer { display: grid; gap: var(--sp-1); justify-items: start; }
 
   /* ---------- reading ---------- */
   details.plugin > .content > * { min-width: 0; }

@@ -102,6 +102,33 @@ nav a{color:#0b4f8a;margin-right:12px}main{padding:24px;max-width:36rem}footer{p
 <footer><p>${TYPES_SITE}, printed monthly.</p></footer></body></html>`;
 }
 
+// A site built in the browser, at /app/: every page's <main> is empty until an inline script fills it. Its two item
+// pages share a layout; the help page has another. Plain requests see empty shells; a tab sees the filled pages.
+const APP_TEXT = 'This page is put together in the browser after it loads, so a plain request for it finds an empty main element and nothing more. ';
+function appPage(path) {
+  const text = (n) => APP_TEXT.repeat(n).trim();
+  const item = (name) => `<section class="item-hero"><h1>${name}</h1><p class="item-lede">${text(1)}</p></section>
+<div class="item-body"><p>${text(2)}</p></div><ul class="item-specs"><li>Made by hand</li><li>Ships in a week</li></ul>
+<div class="item-price"><p>Twelve pounds.</p></div><div class="item-buy"><p>Ask at the counter.</p></div>`;
+  const pages = {
+    '/app': { title: 'Appshop', main: `<div class="home-hero"><h1>Appshop</h1><p>${text(1)}</p></div><div class="home-grid"><p>Red and blue.</p></div>` },
+    '/app/items/red': { title: 'Red | Appshop', main: item('Red') },
+    '/app/items/blue': { title: 'Blue | Appshop', main: item('Blue') },
+    '/app/help': {
+      title: 'Help | Appshop',
+      main: `<div class="help-intro"><h1>Help</h1><p>${text(1)}</p></div><dl class="help-faq"><dt>Where?</dt><dd>${text(1)}</dd><dt>When?</dt><dd>${text(1)}</dd></dl>
+<form class="help-form"><p class="help-note">Write to us.</p></form><div class="help-foot"><p>Answers within a day.</p></div>`,
+    },
+  };
+  const p = pages[path];
+  if (!p) return null;
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${p.title}</title></head>
+<body><header><nav><a href="/app/">Home</a> <a href="/app/items/red">Red</a> <a href="/app/items/blue">Blue</a> <a href="/app/help">Help</a></nav></header>
+<main id="main"></main>
+<script>document.getElementById('main').innerHTML = ${JSON.stringify(p.main).replaceAll('<', '\\u003c')};</script></body></html>`;
+}
+
 export function startServer(port = 0) {
   const compare = { after: false };
   const types = { fixed: new Set() }; // the /types/ site's fixes, switched by POST /types/__fix?fixed=header,article
@@ -133,6 +160,19 @@ export function startServer(port = 0) {
       // A ?fixed= flag on the URL adds to what the server was switched to.
       const fixed = new Set([...types.fixed, ...(url.searchParams.get('fixed') || '').split(',').filter(Boolean)]);
       const page = typesPage(path.replace(/\/+$/, ''), fixed, `http://${req.headers.host}`);
+      res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end(page || '<!doctype html><title>Not found</title><h1>404</h1>');
+    }
+    // /guarded/: the /types/ pages again, but only for a page load: any other request (a plain fetch sends
+    // sec-fetch-dest: empty) is refused, as a protected site refuses scripts.
+    if (path === '/guarded' || path.startsWith('/guarded/')) {
+      if (req.headers['sec-fetch-dest'] !== 'document') { res.writeHead(403, { 'content-type': 'text/html' }); return res.end('<!doctype html><title>Forbidden</title><h1>403</h1>'); }
+      const page = typesPage(path.replace(/^\/guarded/, '/types').replace(/\/+$/, ''), types.fixed, `http://${req.headers.host}`);
+      res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end(page ? page.replaceAll('/types', '/guarded') : '<!doctype html><title>Not found</title><h1>404</h1>');
+    }
+    if (path === '/app' || path.startsWith('/app/')) {
+      const page = appPage(path.replace(/\/+$/, ''));
       res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
       return res.end(page || '<!doctype html><title>Not found</title><h1>404</h1>');
     }
