@@ -1,7 +1,7 @@
 // Discovery for a site audit: the links on a starting page, normalised, then read one at a time at a polite pace.
 // Same host only, one click from the start page; nothing here grades a page, it only collects signals.
 
-import { pageSignals } from './page-signals.js';
+import { pageSignals, isShell } from './page-signals.js';
 import { SKIP } from '../plugins/links.js';
 
 export const MAX_PAGES = 100;
@@ -9,6 +9,11 @@ export const GAP_MS = 500;
 // Reading in a tab: a page that has not loaded in TAB_LOAD_MS cannot be read; once loaded, TAB_SETTLE_MS for its scripts.
 export const TAB_LOAD_MS = 20_000;
 export const TAB_SETTLE_MS = 1_000;
+// A plain request that has not answered in PLAIN_TIMEOUT_MS is given up, so one hanging page cannot stall discovery.
+export const PLAIN_TIMEOUT_MS = 20_000;
+export const LATE = 'did not finish loading';
+export const OFF_SITE = 'redirected to another site';
+const ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
 
 const NOT_HTML = /\.(?:pdf|jpe?g|png|gif|webp|svg|zip|mp4|mp3|docx?|xlsx?|pptx?|css|js|json|xml|ico)$/i;
 const BOT_TITLE = /just a moment|attention required|access denied|verify you are human|sign in|log in/i;
@@ -26,16 +31,27 @@ export function normalizeLink(href, base) {
   return `${u.protocol}//${u.host}${path || '/'}`;
 }
 
-/** The links of the start page to read: unique, the page itself removed, navigation links first, then document order. */
+// A link's address as written, made absolute, without its fragment.
+function asLinked(href, base) {
+  const u = new URL(String(href).trim(), base);
+  u.hash = '';
+  return u.href;
+}
+
+/**
+ * The links of the start page to read: unique, the page itself removed, navigation links first, then document order.
+ * `url` is the page as the site links to it (no fragment): the address requested, and so the one recorded and
+ * rechecked. `key` is its normalised form, one per page; of two spellings of one page the first linked is kept.
+ */
 export function candidates(startSignals) {
   const self = normalizeLink(startSignals.url, startSignals.url);
   const found = new Map();
   for (const l of startSignals.links) {
-    const url = normalizeLink(l.url, startSignals.url);
-    if (!url || url === self) continue;
-    const prev = found.get(url);
+    const key = normalizeLink(l.url, startSignals.url);
+    if (!key || key === self) continue;
+    const prev = found.get(key);
     if (prev) prev.nav ||= l.nav;
-    else found.set(url, { url, nav: !!l.nav });
+    else found.set(key, { url: asLinked(l.url, startSignals.url), key, nav: !!l.nav });
   }
   const all = [...found.values()];
   return [...all.filter((c) => c.nav), ...all.filter((c) => !c.nav)];
@@ -46,7 +62,7 @@ export function unreadableReason(result, requestedUrl) {
   if (!(result.status >= 200 && result.status < 300)) return `answered ${result.status}`;
   if (result.html == null) return 'not an HTML page';
   try {
-    if (new URL(result.url).host !== new URL(requestedUrl).host) return 'redirected to another site';
+    if (new URL(result.url).host !== new URL(requestedUrl).host) return OFF_SITE;
   } catch { /* an unparsable final URL is read as it was requested */ }
   const s = pageSignals(result.html, result.url || requestedUrl);
   if ((PASSWORD.test(result.html) || BOT_TITLE.test(s.title)) && s.words < THIN) return 'sign-in or bot check';
@@ -62,9 +78,39 @@ export function coverageLine(d) {
   return line;
 }
 
+/**
+ * Why plain requests could not find this site's pages from its start page's HTML, or null: 'shell' when the start page
+ * is an empty app shell, 'no-links' when its HTML links to no other page (either way it is likely built in the browser).
+ */
+export function startProblem(discovery) {
+  if (discovery?.start && isShell(discovery.start)) return 'shell';
+  return discovery?.linked === 0 ? 'no-links' : null;
+}
+
 /** Whether to offer reading the pages in tabs: only after plain requests, when they could not read the site. */
 export function shouldOfferTabs({ startFailed, discovery, grouping, via }) {
-  return via === 'fetch' && !!(startFailed || discovery?.blocked || grouping?.shell);
+  return via === 'fetch' && !!(startFailed || discovery?.blocked || grouping?.shell || startProblem(discovery));
+}
+
+/**
+ * How discovery reads a page by plain request: no cookies, redirects followed (a redirect to another site is then
+ * listed, not read), HTML only. Each request ends after `timeoutMs` as "did not finish loading"; `signal` (Stop) ends
+ * the request under way, which discovery counts as not read.
+ */
+export function plainFetcher({ fetch = globalThis.fetch, signal, timeoutMs = PLAIN_TIMEOUT_MS } = {}) {
+  return async (url) => {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    try {
+      const res = await fetch(url, {
+        credentials: 'omit', redirect: 'follow', headers: { Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      const html = /html/i.test(res.headers.get('content-type') || '') ? await res.text() : null;
+      return { status: res.status, url: res.url, html };
+    } catch (e) {
+      if (timeout.aborted && !signal?.aborted) throw Object.assign(new Error(LATE), { reason: LATE });
+      throw e;
+    }
+  };
 }
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -98,7 +144,7 @@ export async function discover({ startUrl, startHtml, startViaFetchPage = false,
   }
   const cands = candidates(start);
   const self = normalizeLink(start.url, start.url);
-  const known = new Set([self, ...cands.map((c) => c.url)]);
+  const known = new Set([self, ...cands.map((c) => c.key)]);
   const seen = new Set([self]);
   const pages = [];
   const unreadable = [];
@@ -121,10 +167,10 @@ export async function discover({ startUrl, startHtml, startViaFetchPage = false,
       break;
     }
     if (reason) { unreadable.push({ url: c.url, reason }); continue; }
-    const final = normalizeLink(result.url, result.url) || c.url;
+    const final = normalizeLink(result.url, result.url) || c.key;
     if (seen.has(final)) continue;
     seen.add(final);
-    const signals = pageSignals(result.html, result.url);
+    const signals = pageSignals(result.html, result.url || c.url);
     pages.push(signals);
     for (const l of signals.links) {
       const n = normalizeLink(l.url, signals.url);

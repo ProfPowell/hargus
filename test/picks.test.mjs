@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, estimateMinutes, startHtml, readStart, siteSettings,
+  shownPath, startRecording,
 } from '../extension/core/picks.js';
 
 const u = (p) => `https://s.test${p}`;
@@ -121,4 +122,39 @@ test('siteSettings: a site round records with the start reading\'s view options,
   const dark = siteSettings(reading({ device: 'mobile', views: { dark: { measured: true } } }));
   assert.deepEqual(Object.entries(dark.views).filter(([, on]) => on).map(([k]) => k), ['dark']);
   assert.equal(dark.device, 'mobile');
+});
+
+test('a page is recorded at its path as linked, trailing slash and query kept; the shown path drops the slash', () => {
+  const g = grouping();
+  g.singles[0] = { id: '/about', name: 'About', kind: 'content', members: [u('/about/')], example: u('/about/') };
+  g.singles[1] = { id: '/search', name: 'Search', kind: 'form', members: [u('/search/?q=x')], example: u('/search/?q=x') };
+  const pages = pagesToRecord(toggle(toggle(initialPicks(g), '/about'), '/search'));
+  assert.deepEqual(pages.slice(-2).map((p) => [p.url, p.path]), [[u('/about/'), '/about/'], [u('/search/?q=x'), '/search/?q=x']]);
+  assert.equal(pages[0].path, '/');
+  assert.equal(shownPath(u('/about/')), '/about');
+  assert.equal(shownPath(u('/search/?q=x')), '/search?q=x');
+  assert.equal(shownPath(u('/')), '/');
+});
+
+test('startRecording: the saved set is removed only when the background refuses it', async () => {
+  const set = { id: 's1' };
+  const run = async (send) => {
+    const log = [];
+    const error = await startRecording({
+      set, save: async (s) => { log.push(['save', s.id]); }, send: async (m) => { log.push(['send', m.type, m.setId]); return send(); },
+      remove: async (id) => { log.push(['remove', id]); },
+    });
+    return { error, log };
+  };
+  const ok = await run(() => ({ ok: true }));
+  assert.deepEqual(ok, { error: null, log: [['save', 's1'], ['send', 'harplus:record-set', 's1']] });
+  const refused = await run(() => ({ error: 'Another set is recording' }));
+  assert.equal(refused.error, 'Another set is recording');
+  assert.deepEqual(refused.log.at(-1), ['remove', 's1']);
+  // The message failed (the worker restarted, say): the background may be recording the set, so it stays.
+  const threw = await run(() => { throw new Error('The message port closed before a response was received.'); });
+  assert.equal(threw.error, 'The message port closed before a response was received.');
+  assert.ok(!threw.log.some((l) => l[0] === 'remove'));
+  const failedSave = await startRecording({ set, save: async () => { throw new Error(''); }, send: async () => ({}), remove: async () => {} });
+  assert.equal(failedSave, 'Could not start recording');
 });

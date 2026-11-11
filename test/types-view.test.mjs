@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, settingsLine, coverageText, rowLabels, START_UNREADABLE } from '../extension/ui/types-view.js';
+import { pickerHtml, discoveringHtml, blockedHtml, blockedReason, settingsLine, coverageText, rowLabels, START_UNREADABLE, NO_LINKS } from '../extension/ui/types-view.js';
 import { initialPicks, toggle } from '../extension/core/picks.js';
 
 const u = (p) => `https://s.test${p}`;
@@ -141,4 +141,19 @@ test('rowLabels: the names the row\'s controls carry, as pickerHtml draws them',
   assert.equal(rowLabels({ ...shop, name: 'Shop', examples: [u('/shop/x'), u('/shop/y')] }).change(1), 'Change the page to record for Shop: /shop/y');
   const out = view();
   for (const label of [rowLabels(shop).toggle, rowLabels(shop).rename, rowLabels(shop).add]) assert.ok(out.includes(`aria-label="${label.replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`), label);
+});
+
+test('blockedReason: after plain requests, a start page that links to nothing or is an empty shell shows no picker', () => {
+  const shell = { url: 'https://s.test/', words: 0, skeleton: [], outline: [], links: [] };
+  const page = { url: 'https://s.test/', words: 300, skeleton: ['a', 'b', 'c', 'd', 'e'], outline: [], links: [] };
+  const grouping = { shell: false };
+  assert.equal(NO_LINKS, "HARgus found no pages linked from this page's HTML: the page may be built in the browser.");
+  assert.equal(blockedReason({ blocked: false, linked: 0, start: page }, grouping, { via: 'fetch' }), NO_LINKS);
+  assert.equal(blockedReason({ blocked: false, linked: 0, start: shell }, grouping, { via: 'fetch' }),
+    'HARgus could not tell page types apart on this site: its pages are built in the browser.');
+  assert.match(blockedReason({ blocked: false, linked: 4, start: shell }, grouping, { via: 'fetch' }), /built in the browser\.$/);
+  assert.equal(blockedReason({ blocked: false, linked: 4, start: page }, grouping, { via: 'fetch' }), null);
+  // On the tab route the picker is shown, the start page alone: there is nothing more to offer.
+  assert.equal(blockedReason({ blocked: false, linked: 0, start: page }, grouping, { via: 'tabs' }), null);
+  assert.equal(blockedReason({ blocked: false, linked: 0, start: shell }, grouping, { via: 'tabs' }), null);
 });

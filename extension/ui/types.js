@@ -2,12 +2,12 @@
 // the user pick which to record as a site set. Markup comes from types-view.js; this file loads, fetches and wires.
 
 import { getReading, saveSet, deleteSet } from '../browser/store.js';
-import { discover, shouldOfferTabs, GAP_MS } from '../core/discover.js';
+import { discover, shouldOfferTabs, plainFetcher, GAP_MS } from '../core/discover.js';
 import { openTabReader } from '../browser/tab-reader.js';
 import { groupPages } from '../core/page-types.js';
 import { newSiteSet } from '../core/sets.js';
 import {
-  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, readStart, siteSettings,
+  initialPicks, toggle, rename, setExample, addExample, removeExample, pagesToRecord, readStart, siteSettings, startRecording,
 } from '../core/picks.js';
 import { suggestNames } from '../core/type-names.js';
 import {
@@ -17,22 +17,18 @@ import { toast } from './render.js';
 
 const $ = (s) => document.querySelector(s);
 const SINGLES_SHOWN = 6;
-const ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
 
 let site = null; // { reading, host, startUrl }: what discovery starts from, on either route
 let state = null; // { host, startUrl, capture, discovery, grouping, picks, shownSingles }
 let stopRequested = false;
+let stopper = new AbortController(); // Stop ends the plain request under way
 let recording = false;
 let canSuggest = false;
 let suggesting = false;
 const SUGGEST_LIMIT_MS = 60000;
 
-/** One page as discovery reads it: no cookies, redirects followed, HTML only. */
-async function fetchHtml(url) {
-  const res = await fetch(url, { credentials: 'omit', redirect: 'follow', headers: { Accept: ACCEPT } });
-  const html = /html/i.test(res.headers.get('content-type') || '') ? await res.text() : null;
-  return { status: res.status, url: res.url, html };
-}
+/** One page by plain request (plainFetcher): given up after 20 seconds, ended at once by Stop. */
+const fetchHtml = (url) => plainFetcher({ signal: stopper.signal })(url);
 
 let tabReader = null; // the background tab of the tab route, while it is open
 let leaving = false; // the picker page is going away (pagehide)
@@ -136,10 +132,10 @@ async function suggest() {
   }
 }
 
-// One plain fetch of the start page when the reading holds no copy of it.
+// One plain request for the start page when the reading holds no copy of it, made as every other page's is.
 async function fetchStart(url) {
-  const res = await fetch(url, { credentials: 'omit' });
-  return res.ok ? res.text() : null;
+  const res = await fetchHtml(url);
+  return res.status >= 200 && res.status < 300 ? res.html : null;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -158,6 +154,7 @@ async function main() {
   site = { reading, host, startUrl };
   draw(discoveringHtml());
   const html = await readStart({ reading, startUrl, fetchStart, sleep, gapMs: GAP_MS });
+  if (!html && stopRequested) { showBlocked('Stopped before the starting page was read.'); return; }
   if (!html) { showBlocked(START_UNREADABLE, shouldOfferTabs({ startFailed: true, via: 'fetch' })); return; }
   await findTypes('fetch', html);
 }
@@ -166,6 +163,7 @@ async function main() {
 async function findTypes(via, startHtml) {
   const { reading, host, startUrl } = site;
   stopRequested = false;
+  stopper = new AbortController();
   draw(discoveringHtml({ via }));
   let discovery;
   try {
@@ -177,7 +175,7 @@ async function findTypes(via, startHtml) {
     await closeTab();
   }
   const grouping = groupPages([discovery.start, ...discovery.pages], { start: startUrl });
-  const reason = blockedReason(discovery, grouping);
+  const reason = blockedReason(discovery, grouping, { via });
   if (reason) { showBlocked(reason, shouldOfferTabs({ discovery, grouping, via })); return; }
   canSuggest = await modelMayExist();
   state = { host, startUrl, capture: siteSettings(reading), discovery, grouping, picks: initialPicks(grouping), shownSingles: SINGLES_SHOWN };
@@ -280,17 +278,8 @@ async function record(btn) {
     name: s.host.replace(/^www\./, ''), startUrl: s.startUrl, settings: s.capture, pages: pagesToRecord(s.picks),
     coverage: { read: s.discovery.read, linked: s.discovery.linked, further: s.discovery.further },
   });
-  let error = null;
-  try {
-    await saveSet(set);
-    const reply = await chrome.runtime.sendMessage({ type: 'harplus:record-set', setId: set.id });
-    error = reply?.error || null;
-  } catch (err) {
-    error = err?.message || 'Could not start recording';
-  }
+  const error = await startRecording({ set, save: saveSet, send: (m) => chrome.runtime.sendMessage(m), remove: deleteSet });
   if (!error) { location.href = 'library.html#sets'; return; }
-  // Not recorded (another set is recording, say): drop the set so trying again does not leave a copy behind.
-  await deleteSet(set.id).catch(() => {});
   toast(error, 6000);
   recording = false;
   btn.disabled = false;
@@ -300,6 +289,7 @@ $('#app').addEventListener('click', (e) => {
   if (e.target.closest('#stop-discovery')) {
     stopRequested = true;
     e.target.closest('#stop-discovery').disabled = true;
+    stopper.abort(); // plain requests: the one under way ends now
     closeTab(); // the tab route: the page being read ends now, not when it finishes loading
     return;
   }

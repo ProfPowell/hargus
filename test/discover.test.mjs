@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeLink, candidates, discover, unreadableReason, coverageLine, shouldOfferTabs, MAX_PAGES, GAP_MS, TAB_LOAD_MS, TAB_SETTLE_MS } from '../extension/core/discover.js';
+import {
+  normalizeLink, candidates, discover, unreadableReason, coverageLine, shouldOfferTabs, startProblem, plainFetcher,
+  MAX_PAGES, GAP_MS, TAB_LOAD_MS, TAB_SETTLE_MS, PLAIN_TIMEOUT_MS,
+} from '../extension/core/discover.js';
 import { pageSignals } from '../extension/core/page-signals.js';
 
 const BASE = 'https://s.test/';
@@ -40,10 +43,11 @@ test('candidates: unique, start page removed, nav first', () => {
   const html = '<html><body><header><nav><a href="/a">A</a></nav></header><main><a href="/b">B</a><a href="/b/">B again</a>'
     + '<a href="/">home</a><a href="/a#x">A again</a><a href="/c?x=1">C</a></main></body></html>';
   const out = candidates(pageSignals(html, BASE));
+  // url: as first linked, fragment removed (what is requested and recorded); key: one per page.
   assert.deepEqual(out, [
-    { url: 'https://s.test/a', nav: true },
-    { url: 'https://s.test/b', nav: false },
-    { url: 'https://s.test/c', nav: false },
+    { url: 'https://s.test/a', key: 'https://s.test/a', nav: true },
+    { url: 'https://s.test/b', key: 'https://s.test/b', nav: false },
+    { url: 'https://s.test/c?x=1', key: 'https://s.test/c', nav: false },
   ]);
 });
 
@@ -223,4 +227,89 @@ test('shouldOfferTabs: after plain requests that failed, never after the tab rou
 test('coverageLine wording', () => {
   assert.equal(coverageLine({ read: 70, linked: 94, further: 362, stoppedBy: null }), 'Read 70 of 94 pages linked from the starting page. 362 more pages are one click further and were not looked at.');
   assert.equal(coverageLine({ read: 3, linked: 3, further: 0, stoppedBy: null }), 'Read 3 of 3 pages linked from the starting page.');
+});
+
+test('a page is requested as the site links to it; /a, /a/ and /a/index.html are still one candidate', async () => {
+  const start = startPage('/about/', '/a', '/a/', '/a/index.html', '/b/index.html#top', '/b');
+  assert.deepEqual(candidates(pageSignals(start, BASE)).map((c) => [c.url, c.key]), [
+    ['https://s.test/about/', 'https://s.test/about'],
+    ['https://s.test/a', 'https://s.test/a'],
+    ['https://s.test/b/index.html', 'https://s.test/b'],
+  ]);
+  // A server that answers /about/ and not /about: the linked spelling is the one that works.
+  const site = fakeSite({ 'https://s.test/about/': body() + linksTo('/a/', '/zzz'), 'https://s.test/a': body(), 'https://s.test/b/index.html': body() });
+  const d = await discover({ startUrl: BASE, startHtml: start, fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.deepEqual(site.calls, ['https://s.test/about/', 'https://s.test/a', 'https://s.test/b/index.html']);
+  assert.deepEqual(d.pages.map((p) => p.url), ['https://s.test/about/', 'https://s.test/a', 'https://s.test/b/index.html']);
+  assert.deepEqual([d.linked, d.read, d.further], [3, 3, 1], '/a/ on a page read is the candidate /a, not a page further on');
+  assert.deepEqual(d.pages.map((p) => p.path), ['/about', '/a', '/b/index.html'], 'row ids stay the normalised path');
+});
+
+test('a result without a final URL is read at the address requested', async () => {
+  const d = await discover({ startUrl: BASE, startHtml: startPage('/a/'), sleep: async () => {}, fetchPage: async () => ({ status: 200, url: '', html: body() }) });
+  assert.deepEqual(d.pages.map((p) => p.url), ['https://s.test/a/']);
+});
+
+test('startProblem and the tab offer: a start page that is a shell, or links to nothing', () => {
+  const shellStart = pageSignals('<html><body><div id="root"></div><script src="/app.js"></script></body></html>', BASE);
+  const noLinks = pageSignals(body(), BASE);
+  const fine = pageSignals(startPage('/a'), BASE);
+  assert.equal(startProblem({ start: shellStart, linked: 0 }), 'shell');
+  assert.equal(startProblem({ start: shellStart, linked: 3 }), 'shell');
+  assert.equal(startProblem({ start: noLinks, linked: 0 }), 'no-links');
+  assert.equal(startProblem({ start: fine, linked: 1 }), null);
+  assert.equal(startProblem({ blocked: false }), null);
+  const grouping = { shell: false };
+  assert.equal(shouldOfferTabs({ discovery: { start: shellStart, linked: 0, blocked: false }, grouping, via: 'fetch' }), true);
+  assert.equal(shouldOfferTabs({ discovery: { start: noLinks, linked: 0, blocked: false }, grouping, via: 'fetch' }), true);
+  assert.equal(shouldOfferTabs({ discovery: { start: fine, linked: 1, blocked: false }, grouping, via: 'fetch' }), false);
+  assert.equal(shouldOfferTabs({ discovery: { start: noLinks, linked: 0, blocked: false }, grouping, via: 'tabs' }), false, 'nothing more to offer');
+});
+
+test('a script-built start page: discovery by plain request finds nothing to read', async () => {
+  const spa = '<html><head><title>App</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>';
+  const site = fakeSite({});
+  const d = await discover({ startUrl: BASE, startHtml: spa, fetchPage: site.fetchPage, sleep: async () => {} });
+  assert.deepEqual([d.linked, d.read, d.blocked, site.calls.length], [0, 0, false, 0]);
+  assert.equal(startProblem(d), 'shell');
+  assert.equal(shouldOfferTabs({ discovery: d, grouping: { shell: false }, via: 'fetch' }), true);
+});
+
+// A fetch stand-in: answers after `ms` unless its signal aborts first, as fetch does.
+const slowFetch = (ms, calls = []) => (url, init) => new Promise((resolve, reject) => {
+  calls.push({ url, init });
+  const t = setTimeout(() => resolve({ status: 200, url, headers: { get: () => 'text/html; charset=utf-8' }, text: async () => body() }), ms);
+  init.signal.addEventListener('abort', () => { clearTimeout(t); reject(init.signal.reason); });
+});
+
+test('plainFetcher: no cookies, the Accept header, HTML only', async () => {
+  assert.equal(PLAIN_TIMEOUT_MS, 20_000);
+  const calls = [];
+  const res = await plainFetcher({ fetch: slowFetch(0, calls) })('https://s.test/a');
+  assert.deepEqual([res.status, res.url, res.html], [200, 'https://s.test/a', body()]);
+  const { init } = calls[0];
+  assert.deepEqual([init.credentials, init.redirect], ['omit', 'follow']);
+  assert.match(init.headers.Accept, /^text\/html,/);
+  assert.ok(init.signal instanceof AbortSignal);
+  const pdf = async (url) => ({ status: 200, url, headers: { get: () => 'application/pdf' }, text: async () => { throw new Error('not read'); } });
+  assert.equal((await plainFetcher({ fetch: pdf })('https://s.test/a.pdf')).html, null);
+});
+
+test('plainFetcher: a request that hangs ends as "did not finish loading"; Stop ends it at once as not read', async () => {
+  const late = await plainFetcher({ fetch: slowFetch(5_000), timeoutMs: 20 })('https://s.test/slow').catch((e) => e);
+  assert.equal(late.reason, 'did not finish loading');
+  // In discovery: the hanging page is listed, the next page is still read.
+  const fetchPage = plainFetcher({ fetch: (url, init) => slowFetch(url.endsWith('/slow') ? 5_000 : 0)(url, init), timeoutMs: 20 });
+  const d = await discover({ startUrl: BASE, startHtml: startPage('/a', '/slow', '/b'), fetchPage, sleep: async () => {} });
+  assert.deepEqual(d.unreadable, [{ url: 'https://s.test/slow', reason: 'did not finish loading' }]);
+  assert.equal(d.read, 2);
+
+  // Stop: the request under way is aborted; discovery ends as stopped and that page is neither read nor unreadable.
+  const stop = new AbortController();
+  const stoppable = plainFetcher({ fetch: (url, init) => slowFetch(url.endsWith('/slow') ? 5_000 : 0)(url, init), signal: stop.signal, timeoutMs: 5_000 });
+  const t = Date.now();
+  setTimeout(() => stop.abort(), 20);
+  const s = await discover({ startUrl: BASE, startHtml: startPage('/a', '/slow', '/b'), fetchPage: stoppable, sleep: async () => {}, stopped: () => stop.signal.aborted });
+  assert.ok(Date.now() - t < 1_000, 'at once, not when the page answers');
+  assert.deepEqual([s.read, s.notRead, s.stoppedBy, s.unreadable.length], [1, 2, 'user', 0]);
 });

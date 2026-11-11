@@ -102,8 +102,10 @@ nav a{color:#0b4f8a;margin-right:12px}main{padding:24px;max-width:36rem}footer{p
 <footer><p>${TYPES_SITE}, printed monthly.</p></footer></body></html>`;
 }
 
-// A site built in the browser, at /app/: every page's <main> is empty until an inline script fills it. Its two item
-// pages share a layout; the help page has another. Plain requests see empty shells; a tab sees the filled pages.
+// A site built in the browser, at /app/: every page's <main> and its navigation are empty until an inline script
+// fills them, so the HTML as served links to nothing. Its two item pages share a layout; the help page has another.
+// Plain requests see empty shells with no links; a tab sees the filled pages.
+const APP_NAV = '<a href="/app/">Home</a> <a href="/app/items/red">Red</a> <a href="/app/items/blue">Blue</a> <a href="/app/help">Help</a>';
 const APP_TEXT = 'This page is put together in the browser after it loads, so a plain request for it finds an empty main element and nothing more. ';
 function appPage(path) {
   const text = (n) => APP_TEXT.repeat(n).trim();
@@ -124,9 +126,10 @@ function appPage(path) {
   if (!p) return null;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${p.title}</title></head>
-<body><header><nav><a href="/app/">Home</a> <a href="/app/items/red">Red</a> <a href="/app/items/blue">Blue</a> <a href="/app/help">Help</a></nav></header>
+<body><header><nav id="nav"></nav></header>
 <main id="main"></main>
-<script>document.getElementById('main').innerHTML = ${JSON.stringify(p.main).replaceAll('<', '\\u003c')};</script></body></html>`;
+<script>document.getElementById('nav').innerHTML = ${JSON.stringify(APP_NAV).replaceAll('<', '\\u003c')};
+document.getElementById('main').innerHTML = ${JSON.stringify(p.main).replaceAll('<', '\\u003c')};</script></body></html>`;
 }
 
 // A guarded site of traps for the tab route, at /trap/: like /guarded/ it answers only page loads. One page opens
@@ -150,8 +153,11 @@ function trapPage(path) {
 
 export function startServer(port = 0) {
   const compare = { after: false };
-  const types = { fixed: new Set() }; // the /types/ site's fixes, switched by POST /types/__fix?fixed=header,article
+  // The /types/ site's fixes, switched by POST /types/__fix?fixed=header,article; /types/about answers after `slowMs`
+  // (POST /types/__slow?ms=); `hits` is every page path requested.
+  const types = { fixed: new Set(), slowMs: 0, hits: [] };
   const guarded = { redirects: [] }; // /guarded/: the redirects it served to page loads
+  const app = { hits: [] }; // /app/: every page path requested
   const trap = { slowMs: 0, hits: [] }; // /trap/: the slow page's delay (POST /trap/__slow?ms=) and every request's path
   const hits = []; // [{ path, search, at, cache }] for the document, the frame's image and the streamed video, so tests can order them
   const server = createServer(async (req, res) => {
@@ -177,7 +183,14 @@ export function startServer(port = 0) {
       res.writeHead(204);
       return res.end();
     }
+    if (path === '/types/__slow' && req.method === 'POST') {
+      types.slowMs = Number(url.searchParams.get('ms')) || 0;
+      res.writeHead(204);
+      return res.end();
+    }
     if (path === '/types' || path.startsWith('/types/')) {
+      types.hits.push(path.replace(/\/+$/, ''));
+      if (path === '/types/about' && types.slowMs) await new Promise((r) => setTimeout(r, types.slowMs));
       // A ?fixed= flag on the URL adds to what the server was switched to.
       const fixed = new Set([...types.fixed, ...(url.searchParams.get('fixed') || '').split(',').filter(Boolean)]);
       const page = typesPage(path.replace(/\/+$/, ''), fixed, `http://${req.headers.host}`);
@@ -217,6 +230,7 @@ export function startServer(port = 0) {
       return res.end(page || '<!doctype html><title>Not found</title><h1>404</h1>');
     }
     if (path === '/app' || path.startsWith('/app/')) {
+      app.hits.push(path.replace(/\/+$/, ''));
       const page = appPage(path.replace(/\/+$/, ''));
       res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
       return res.end(page || '<!doctype html><title>Not found</title><h1>404</h1>');
@@ -299,6 +313,7 @@ export function startServer(port = 0) {
     compare,
     types,
     guarded,
+    app,
     trap,
     close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
   })));

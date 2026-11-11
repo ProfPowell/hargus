@@ -4,15 +4,16 @@
 //
 // The tab acts in the user's own browser, signed in, so it is kept on a short leash: a document request to a sign-out
 // or destructive-looking URL (the links discovery never follows, SKIP), other than the page asked for, is failed before it is sent, redirects and
-// script navigations included; a document response that would download is failed before it is read; dialogs are
-// dismissed (Cancel), and every step of a page shares one deadline. Closing the reader ends the page being read at once.
+// script navigations included; so is a main-frame document request to another host (a redirect off the site would load
+// there as the user, with their cookies); a document response that would download is failed before it is read; dialogs
+// are dismissed (Cancel), and every step of a page shares one deadline. Closing the reader ends the page being read at once.
 
-import { TAB_LOAD_MS, TAB_SETTLE_MS } from '../core/discover.js';
+import { TAB_LOAD_MS, TAB_SETTLE_MS, LATE, OFF_SITE } from '../core/discover.js';
 import { SKIP } from '../plugins/links.js';
 
 export const SKIPPED = 'led to a sign-out or destructive link';
 export const NOT_HTML = 'not an HTML page';
-const LATE = 'did not finish loading';
+export { OFF_SITE };
 
 // Intercept every document request before it is sent (to stop SKIP URLs) and every document response before it is
 // read (to stop downloads).
@@ -31,9 +32,17 @@ export function sameUrl(a, b) {
   try { return key(a) === key(b); } catch { return false; }
 }
 
-// A paused redirect response (3xx, or one carrying Location): its own content type says nothing about the page.
-const isRedirect = (p) => (p.responseStatusCode >= 300 && p.responseStatusCode < 400)
-  || (p.responseHeaders || []).some((h) => h.name.toLowerCase() === 'location');
+// A paused redirect response (3xx): its own content type says nothing about the page. A Location header on any other
+// status redirects nothing, and must not let a download through.
+const isRedirect = (p) => p.responseStatusCode >= 300 && p.responseStatusCode < 400;
+
+/** Whether `url` is a web page on another host than `requested`: a redirect or navigation off the site. */
+export function offSite(url, requested) {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) && u.host !== new URL(requested).host;
+  } catch { return false; }
+}
 
 /** Whether a paused document response would download instead of render, or is not HTML (main frame only). */
 export function notAPage(headers = [], mainFrame) {
@@ -54,7 +63,7 @@ export async function openTabReader({ api = globalThis.chrome, loadMs = TAB_LOAD
   let mainFrameId = null;
   let docs = [];        // the Document responses seen while the current page loads: { frameId, status, url, mimeType }
   let onLoad = null;    // resolves the current page's wait for its load event
-  let fail = null;      // rejects the current page: deadline, a skipped URL, a download, the tab gone
+  let fail = null;      // rejects the current page: deadline, a skipped URL, another site, a download, the tab gone
   let requested = null; // the URL fetchPage was called with
   let blocked = null;   // why the current page's main document was failed, if it was
   let gone = null;      // why the tab can no longer be used
@@ -69,6 +78,9 @@ export async function openTabReader({ api = globalThis.chrome, loadMs = TAB_LOAD
       // The page asked for is read even if its own URL matches SKIP (only the user's starting page can: candidates
       // are filtered before they are requested); a redirect, script navigation or frame to such a URL is not.
       if (isSkipped(p.request.url) && !(main && sameUrl(p.request.url, requested))) block = SKIPPED;
+      // The main frame leaving the site (a redirect such as /out?to=…, or a script) is stopped before the other site
+      // is asked for anything. Frames to other hosts are ordinary embeds and load as they would for the user.
+      else if (main && offSite(p.request.url, requested)) block = OFF_SITE;
     } else if (!isRedirect(p) && notAPage(p.responseHeaders, main)) block = NOT_HTML;
     send(block ? 'Fetch.failRequest' : 'Fetch.continueRequest', block ? { requestId: p.requestId, errorReason: 'BlockedByClient' } : { requestId: p.requestId }).catch(() => {});
     if (block && main) {

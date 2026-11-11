@@ -2529,14 +2529,15 @@ async function main() {
         const siteList = parseSitePunchList(siteMd);
         assert.ok(siteList, 'the site punch list ends with its block');
         assert.match(siteMd, /^## Site-wide$/m, 'the list has a Site-wide section');
-        for (const path of ['/types', '/types/articles/one']) assert.ok(siteMd.includes(`Recorded page: \`${path}\``), `a section for ${path}`);
+        // The start page is recorded at its own address, trailing slash kept: the path a recheck asks the server for.
+        for (const path of ['/types/', '/types/articles/one']) assert.ok(siteMd.includes(`Recorded page: \`${path}\``), `a section for ${path}`);
         const { meta } = siteList;
         // The device's own screenshot counts as its view; every other view stays off, as in the start reading.
         assert.deepEqual(Object.keys(meta.settings.views).filter((k) => meta.settings.views[k] && k !== 'desktop'), [], 'the round recorded with the start reading\'s views (off)');
         const isAlt = (e) => /\balt\b/i.test(`${e.item.rule} ${e.item.title}`);
         const altIds = Object.keys(meta.site).filter((id) => isAlt(meta.site[id]));
         assert.ok(altIds.length > 0, `a site-wide item for the image without alt: ${Object.values(meta.site).map((e) => `${e.item.plugin}/${e.item.rule}`).join(', ')}`);
-        for (const id of altIds) assert.deepEqual(Object.keys(meta.site[id].pages).sort(), ['/types', '/types/articles/one'], `${id} is on both pages`);
+        for (const id of altIds) assert.deepEqual(Object.keys(meta.site[id].pages).sort(), ['/types/', '/types/articles/one'], `${id} is on both pages`);
         const contrast = Object.values(meta.items).filter((e) => e.item.plugin === 'contrast');
         assert.ok(contrast.length > 0, 'an item for the faint text');
         assert.deepEqual([...new Set(contrast.map((e) => e.page))], ['/types/articles/one'], 'the faint text is under the article only');
@@ -2561,7 +2562,7 @@ async function main() {
         const checkedPages = (r) => r.stderr.split('\n').filter((l) => l.startsWith('✓ ')).map((l) => l.slice(2));
         const r1 = await recheck(sitePath);
         assert.equal(r1.code, 1, 'unchanged site: items still there, exit 1');
-        assert.deepEqual(checkedPages(r1), ['/types', '/types/articles/one'], `every page checked: ${r1.stderr}`);
+        assert.deepEqual(checkedPages(r1), ['/types/', '/types/articles/one'], `every page checked: ${r1.stderr}`);
         assert.match(r1.stdout, / 0 fixed, /, 'unchanged site: nothing fixed');
         assert.match(r1.stdout, /; 0 new$/m, 'unchanged site: nothing new');
         for (const id of altIds) assert.deepEqual(Object.values(r1.site(id)).map((s) => s.status), ['still', 'still'], `${id} still on both pages`);
@@ -2574,7 +2575,7 @@ async function main() {
         assert.match(r2.stdout, /rechecked 1 of 2 pages/);
         for (const id of altIds) {
           assert.equal(r2.site(id)['/types/articles/one'].status, 'fixed', `${id} fixed on the rechecked page`);
-          assert.equal(r2.site(id)['/types'].status, 'still', `${id} keeps its mark on the page not rechecked`);
+          assert.equal(r2.site(id)['/types/'].status, 'still', `${id} keeps its mark on the page not rechecked`);
           assert.match(r2.md, new RegExp(`^- \\[ \\] .*\`${id}\``, 'm'), `${id} is not ticked after --only`);
         }
         const r3 = await recheck(r2.to);
@@ -2723,9 +2724,35 @@ async function main() {
           await fetch(`${base}/trap/__slow?ms=0`, { method: 'POST' });
         }
 
-        // /app/: built in the browser for plain requests; in the tab, one type of two pages and one single.
+        // Stop on the plain route while a page hangs: the request ends at once, not when the page answers, and that
+        // page is neither read nor listed as unreadable.
+        await fetch(`${base}/types/__slow?ms=15000`, { method: 'POST' });
+        try {
+          const idS = await readingOf(`${base}/types/`);
+          site.types.hits.length = 0;
+          await page2.goto(extUrl(`ui/types.html?reading=${encodeURIComponent(idS)}`));
+          for (const until = Date.now() + 30_000; !site.types.hits.includes('/types/about');) {
+            if (Date.now() > until) throw new Error(`the slow page was never requested: ${site.types.hits.join(', ')}`);
+            await new Promise((res) => setTimeout(res, 50));
+          }
+          const stopAt = Date.now();
+          await page2.click('#stop-discovery');
+          await page2.waitForSelector('#record, .pk-blocked', { timeout: 10_000 });
+          const took = Date.now() - stopAt;
+          assert.ok(took < 2500, `Stop took ${took} ms on a plain request still waiting`);
+          assert.match(await page2.locator('.pk-cover p').textContent(), /^Read 3 of 6 pages .* Stopped early\. Found /, 'the pages before the slow one were read');
+          assert.equal(await page2.locator('.pk-unread').count(), 0, 'the slow page is not listed as could not read');
+        } finally {
+          await fetch(`${base}/types/__slow?ms=0`, { method: 'POST' });
+        }
+
+        // /app/: built in the browser, navigation included, so its HTML as served is an empty shell that links to
+        // nothing. Plain requests have no page to read and offer the tab at once; in the tab, the rendered start page
+        // has its links: one type of two pages and one single.
         const idA = await readingOf(`${base}/app/`);
-        assert.match(await offerFor(idA), /built in the browser/, 'plain requests see empty shells');
+        site.app.hits.length = 0;
+        assert.equal(await offerFor(idA), 'HARgus could not tell page types apart on this site: its pages are built in the browser.', 'no picker of the start page alone');
+        assert.deepEqual(site.app.hits, [], 'nothing to request: the served HTML links to no page');
         const tabsA = open(); // the reading opened its own page
         await page2.click('#read-in-tabs');
         await page2.waitForSelector('#record', { timeout: 90_000 });

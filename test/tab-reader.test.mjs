@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openTabReader, isSkipped, notAPage, sameUrl, SKIPPED, NOT_HTML } from '../extension/browser/tab-reader.js';
+import { openTabReader, isSkipped, notAPage, sameUrl, offSite, SKIPPED, NOT_HTML, OFF_SITE } from '../extension/browser/tab-reader.js';
 
 const MAIN = 'F1';
 const PAGE = '<html><body><main><p>hello</p></main></body></html>';
@@ -199,5 +199,56 @@ test('the debugger letting go ends the page being read', async () => {
   await new Promise((res) => setTimeout(res));
   for (const f of c.on.detach) f({ tabId: 7 }, 'target_closed');
   assert.equal(await reasonOf(reading), 'the tab is gone (target_closed)');
+  await r.close();
+});
+
+test('a 200 that carries Location is no redirect: with Content-Disposition attachment it is failed', async () => {
+  const c = fakeChrome({
+    'Page.navigate': (_, emit) => {
+      emit('Fetch.requestPaused', {
+        requestId: 'r1', frameId: MAIN, request: { url: 'https://s.test/export' }, responseStatusCode: 200,
+        responseHeaders: [{ name: 'Location', value: 'https://s.test/elsewhere' }, { name: 'Content-Disposition', value: 'attachment; filename=x.csv' }],
+      });
+      return { frameId: MAIN, errorText: 'net::ERR_BLOCKED_BY_CLIENT' };
+    },
+  });
+  const r = await openTabReader({ api: c.api, ...quick });
+  assert.equal(await reasonOf(r.fetchPage('https://s.test/export')), NOT_HTML);
+  assert.deepEqual(c.sent('Fetch.failRequest'), [{ requestId: 'r1', errorReason: 'BlockedByClient' }]);
+  assert.deepEqual(c.sent('Fetch.continueRequest'), []);
+  await r.close();
+});
+
+test('offSite: another host, web pages only', () => {
+  assert.equal(offSite('https://other.test/x', 'https://s.test/a'), true);
+  assert.equal(offSite('https://www.s.test/a', 'https://s.test/a'), true);
+  assert.equal(offSite('https://s.test:8443/a', 'https://s.test/a'), true);
+  assert.equal(offSite('http://s.test/a', 'https://s.test/a'), false, 'the scheme alone is the same site');
+  assert.equal(offSite('about:blank', 'https://s.test/a'), false);
+  assert.equal(offSite('https://other.test/x', null), false);
+});
+
+test('a main-frame request to another host is failed before it is sent; a frame to another host is left alone', async () => {
+  const c = fakeChrome({
+    'Page.navigate': ({ url }, emit) => {
+      setTimeout(() => {
+        emit('Fetch.requestPaused', { requestId: 'r1', frameId: MAIN, request: { url } });
+        // The same-host link answered with a redirect; the browser now asks the other site for its page.
+        emit('Fetch.requestPaused', { requestId: 'r2', frameId: MAIN, request: { url: 'https://other.test/landing' } });
+      });
+      return new Promise(() => {});
+    },
+  });
+  const r = await openTabReader({ api: c.api, ...quick });
+  assert.equal(OFF_SITE, 'redirected to another site');
+  assert.equal(await reasonOf(r.fetchPage('https://s.test/out?to=other')), OFF_SITE);
+  assert.deepEqual(c.sent('Fetch.continueRequest'), [{ requestId: 'r1' }]);
+  assert.deepEqual(c.sent('Fetch.failRequest'), [{ requestId: 'r2', errorReason: 'BlockedByClient' }]);
+  assert.equal(c.sent('Page.stopLoading').length, 1);
+  assert.equal(c.sent('Runtime.evaluate').length, 0, 'nothing is read');
+  // An embed from another host loads as it would for the user.
+  c.emit('Fetch.requestPaused', { requestId: 'f1', frameId: 'child', request: { url: 'https://video.test/embed/1' } });
+  assert.deepEqual(c.sent('Fetch.continueRequest').at(-1), { requestId: 'f1' });
+  assert.equal(c.sent('Fetch.failRequest').length, 1);
   await r.close();
 });

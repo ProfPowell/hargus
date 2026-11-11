@@ -2,7 +2,7 @@
 // Pure; every function returns new objects, and a change it refuses returns the picks it was given.
 
 import { mainEntry, resourceType, bodyText } from './har-util.js';
-import { captureSettings } from './punchlist.js';
+import { captureSettings, pathOf } from './punchlist.js';
 
 export const NAME_MAX = 80;
 const SECONDS_PER_PAGE = 20;
@@ -60,15 +60,18 @@ export function removeExample(picks, id, index) {
   return withRow(picks, id, (r) => (r.examples.length > 1 && index in r.examples ? { ...r, examples: r.examples.filter((_, i) => i !== index) } : null));
 }
 
-/** A URL's path as the picker shows it: no trailing slash, the root as "/", any query kept. */
-export function pathOf(url) {
+/** A URL's path as the picker shows it: no trailing slash, the root as "/", any query kept. For display only. */
+export function shownPath(url) {
   try {
     const u = new URL(url);
     return (u.pathname.replace(/\/+$/, '') || '/') + u.search;
   } catch { return String(url); }
 }
 
-/** One SitePage per example of the start row and each ticked row, in display order. */
+/**
+ * One SitePage per example of the start row and each ticked row, in display order. `path` is the page's path and query
+ * as recorded, trailing slash kept (punchlist.js pathOf): it scopes the page's item IDs and is the path rechecked.
+ */
 export function pagesToRecord(picks) {
   const rows = [...picks.rows.filter((r) => r.group === 'start'), ...picks.rows.filter((r) => r.group !== 'start' && r.on)];
   return rows.flatMap((r) => r.examples.map((url) => ({
@@ -106,4 +109,22 @@ export async function readStart({ reading, startUrl, fetchStart, sleep, gapMs })
   try { html = await fetchStart(startUrl); } catch { /* unreachable: the caller shows the blocked page */ }
   if (html) await sleep(gapMs);
   return html || null;
+}
+
+/**
+ * Saves `set` and asks the background to record it: null once recording has started, else the message to show. The
+ * saved set is removed only when the background answered with an error (another set is recording, say), so trying
+ * again leaves no copy behind; when the message itself failed the background may be recording the set, and it stays.
+ */
+export async function startRecording({ set, save, send, remove }) {
+  let reply;
+  try {
+    await save(set);
+    reply = await send({ type: 'harplus:record-set', setId: set.id });
+  } catch (err) {
+    return err?.message || 'Could not start recording';
+  }
+  if (!reply?.error) return null;
+  await remove(set.id).catch(() => {});
+  return reply.error;
 }
