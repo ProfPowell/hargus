@@ -86,9 +86,10 @@ export async function discover({ startUrl, startHtml, startViaFetchPage = false,
   if (startViaFetchPage) {
     const { result, reason } = await readPage(fetchPage, startUrl);
     if (reason) {
+      const user = !result && stopped();
       return {
-        start: pageSignals('', startUrl), pages: [], unreadable: [{ url: startUrl, reason }],
-        linked: 0, read: 0, notRead: 0, further: 0, stoppedBy: reason === 'answered 429' ? 'rate-limit' : null, blocked: true,
+        start: pageSignals('', startUrl), pages: [], unreadable: user ? [] : [{ url: startUrl, reason }],
+        linked: 0, read: 0, notRead: 0, further: 0, stoppedBy: user ? 'user' : reason === 'answered 429' ? 'rate-limit' : null, blocked: true,
       };
     }
     start = pageSignals(result.html, result.url || startUrl);
@@ -111,6 +112,8 @@ export async function discover({ startUrl, startHtml, startViaFetchPage = false,
     if (requested || startViaFetchPage) await sleep(gapMs);
     requested++;
     const { result, reason } = await readPage(fetchPage, c.url);
+    // Stop can end the page being read (the tab route closes its tab): that page was not read, not unreadable.
+    if (!result && stopped()) { requested--; stoppedBy = 'user'; break; }
     onProgress?.({ done: requested, total, url: c.url });
     if (result?.status === 429) {
       unreadable.push({ url: c.url, reason: 'answered 429' });

@@ -129,9 +129,29 @@ function appPage(path) {
 <script>document.getElementById('main').innerHTML = ${JSON.stringify(p.main).replaceAll('<', '\\u003c')};</script></body></html>`;
 }
 
+// A guarded site of traps for the tab route, at /trap/: like /guarded/ it answers only page loads. One page opens
+// alert() while it loads, one keeps its main thread busy after load, one sends the browser on to /trap/logout (which
+// must never be requested), one is a download, and /trap/slow answers after `trap.slowMs`.
+const TRAP_LINKS = ['a', 'slow', 'alert', 'busy', 'bye', 'export', 'b'];
+function trapPage(path) {
+  const name = path.split('/')[2] || '';
+  if (name && !TRAP_LINKS.includes(name) && name !== 'logout') return null;
+  const script = {
+    alert: '<script>alert("Welcome back");</script>',
+    busy: '<script>addEventListener("load", () => { for (const end = Date.now() + 3000; Date.now() < end;); });</script>',
+    bye: '<script>location.href = "/trap/logout";</script>',
+  }[name] || '';
+  const title = name ? `${name} | Trapdoor` : 'Trapdoor';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>${title}</title></head>
+<body><header><nav>${TRAP_LINKS.map((l) => `<a href="/trap/${l}">${l}</a>`).join(' ')}</nav></header>
+<main><h1>${title}</h1><p>${PROSE.repeat(2)}</p>${script}</main></body></html>`;
+}
+
 export function startServer(port = 0) {
   const compare = { after: false };
   const types = { fixed: new Set() }; // the /types/ site's fixes, switched by POST /types/__fix?fixed=header,article
+  const trap = { slowMs: 0, hits: [] }; // /trap/: the slow page's delay (POST /trap/__slow?ms=) and every request's path
   const hits = []; // [{ path, search, at, cache }] for the document, the frame's image and the streamed video, so tests can order them
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -170,6 +190,24 @@ export function startServer(port = 0) {
       const page = typesPage(path.replace(/^\/guarded/, '/types').replace(/\/+$/, ''), types.fixed, `http://${req.headers.host}`);
       res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
       return res.end(page ? page.replaceAll('/types', '/guarded') : '<!doctype html><title>Not found</title><h1>404</h1>');
+    }
+    if (path === '/trap/__slow' && req.method === 'POST') {
+      trap.slowMs = Number(url.searchParams.get('ms')) || 0;
+      res.writeHead(204);
+      return res.end();
+    }
+    if (path === '/trap' || path.startsWith('/trap/')) {
+      const p = path.replace(/\/+$/, '');
+      trap.hits.push(p);
+      if (req.headers['sec-fetch-dest'] !== 'document') { res.writeHead(403, { 'content-type': 'text/html' }); return res.end('<!doctype html><title>Forbidden</title><h1>403</h1>'); }
+      if (p === '/trap/slow' && trap.slowMs) await new Promise((r) => setTimeout(r, trap.slowMs));
+      if (p === '/trap/export') {
+        res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="export.csv"' });
+        return res.end('a,b\n1,2\n');
+      }
+      const page = trapPage(p);
+      res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
+      return res.end(page || '<!doctype html><title>Not found</title><h1>404</h1>');
     }
     if (path === '/app' || path.startsWith('/app/')) {
       const page = appPage(path.replace(/\/+$/, ''));
@@ -253,6 +291,7 @@ export function startServer(port = 0) {
     hits,
     compare,
     types,
+    trap,
     close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
   })));
 }

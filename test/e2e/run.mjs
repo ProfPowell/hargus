@@ -2662,14 +2662,62 @@ async function main() {
           'Read 5 of 6 pages linked from the starting page. Found 1 type and 2 one-of-a-kind pages.', 'the coverage line');
         assert.match(await page2.locator('.pk-unread li').textContent(), /\/guarded\/gone.*answered 404/, 'the dead link, read in the tab');
 
-        // Stop part-way through the tab route: the tab is closed too.
-        await offerFor(idG);
+        // Closing the picker part-way through the tab route closes the tab too (pagehide).
+        const page3 = await context.newPage();
+        await page3.goto(extUrl(`ui/types.html?reading=${encodeURIComponent(idG)}`));
+        await page3.waitForSelector('#read-in-tabs', { timeout: 60_000 });
+        const withPage3 = open();
+        await page3.click('#read-in-tabs');
+        await page3.waitForFunction(() => /^Reading pages in a tab · [1-5] of 6$/.test(document.querySelector('.pk-progress [role=status]')?.textContent), null, { timeout: 60_000 });
+        assert.equal(open(), withPage3 + 1, 'the reader tab is open');
+        await page3.close();
+        await tabsBack(withPage3 - 1, 'after the picker was closed mid-route');
+
+        // /trap/: the tab route in the user's browser stays on a leash. A dialog on load is dismissed and a busy main
+        // thread is waited out (both pages are read); the page that sends the browser to /trap/logout is not read and
+        // /trap/logout is never requested; the download is not read and nothing downloads.
+        const idT = await readingOf(`${base}/trap/`);
+        assert.match(await offerFor(idT), /sign-in page or a bot check/, 'plain requests to /trap/ are refused');
+        const downloads = [];
+        const onPage = (p) => p.on('download', (d) => downloads.push(d.url()));
+        context.on('page', onPage);
+        site.trap.hits.length = 0;
+        const tabsT = open(); // the reading opened its own page
         await page2.click('#read-in-tabs');
-        await page2.waitForFunction(() => /^Reading pages in a tab · [1-5] of 6$/.test(document.querySelector('.pk-progress [role=status]')?.textContent), null, { timeout: 60_000 });
-        await page2.click('#stop-discovery');
-        await page2.waitForSelector('#record, .pk-blocked', { timeout: 60_000 });
-        await tabsBack(tabs, 'after Stop');
-        if (await page2.locator('#record').count()) assert.match(await page2.locator('.pk-cover p').textContent(), /Stopped early\. Found /, 'the coverage says it stopped');
+        await page2.waitForSelector('#record', { timeout: 90_000 });
+        context.off('page', onPage);
+        await tabsBack(tabsT, 'after the tab route on /trap/');
+        const unread = await page2.locator('.pk-unread li').allTextContents();
+        assert.deepEqual(unread.map((t) => t.replace(/\s+/g, ' ').trim()).sort(), [
+          '/trap/bye — led to a sign-out or destructive link',
+          '/trap/export — not an HTML page',
+        ], `the two traps are could-not-read: ${JSON.stringify(unread)}`);
+        assert.equal(await page2.locator('.pk-cover p').textContent(), 'Read 5 of 7 pages linked from the starting page. Found 1 type and 0 one-of-a-kind pages.', 'alert, busy and the rest were read');
+        assert.ok(site.trap.hits.includes('/trap/bye'), 'the trap page was loaded');
+        assert.ok(!site.trap.hits.includes('/trap/logout'), `the logout URL was never requested: ${site.trap.hits.join(', ')}`);
+        assert.deepEqual(downloads, [], 'nothing downloaded');
+
+        // Stop while a slow page loads in the tab: the reader closes, discovery ends at once, and the tab is gone.
+        await fetch(`${base}/trap/__slow?ms=15000`, { method: 'POST' });
+        try {
+          await offerFor(idT);
+          site.trap.hits.length = 0;
+          await page2.click('#read-in-tabs');
+          for (const until = Date.now() + 30_000; !site.trap.hits.includes('/trap/slow');) {
+            if (Date.now() > until) throw new Error(`the slow page was never requested: ${site.trap.hits.join(', ')}`);
+            await new Promise((res) => setTimeout(res, 50));
+          }
+          const stopAt = Date.now();
+          await page2.click('#stop-discovery');
+          await page2.waitForSelector('#record, .pk-blocked', { timeout: 10_000 });
+          const took = Date.now() - stopAt;
+          assert.ok(took < 2500, `Stop took ${took} ms on a page still loading`);
+          await tabsBack(tabsT, 'after Stop');
+          assert.match(await page2.locator('.pk-cover p').textContent(), /^Read 1 of 7 pages .* Stopped early\. Found /, 'the slow page is not read, nor listed as unreadable');
+          assert.equal(await page2.locator('.pk-unread').count(), 0, 'nothing listed as could not read');
+        } finally {
+          await fetch(`${base}/trap/__slow?ms=0`, { method: 'POST' });
+        }
 
         // /app/: built in the browser for plain requests; in the tab, one type of two pages and one single.
         const idA = await readingOf(`${base}/app/`);

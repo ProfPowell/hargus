@@ -43,6 +43,7 @@ async function pageFetcher(via) {
   const reader = await openTabReader();
   if (leaving) { await reader.close(); throw new Error('the page was closed'); } // closed while the tab opened
   tabReader = reader;
+  if (stopRequested) closeTab(); // Stop while the tab opened: discovery then ends at once, as stopped
   return reader.fetchPage;
 }
 
@@ -299,6 +300,7 @@ $('#app').addEventListener('click', (e) => {
   if (e.target.closest('#stop-discovery')) {
     stopRequested = true;
     e.target.closest('#stop-discovery').disabled = true;
+    closeTab(); // the tab route: the page being read ends now, not when it finishes loading
     return;
   }
   const tabs = e.target.closest('#read-in-tabs');

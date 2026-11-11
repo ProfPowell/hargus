@@ -108,6 +108,7 @@ test('discoveringHtml: the tab route says so', () => {
 test('blockedReason: a starting page the tab could not read', () => {
   assert.equal(blockedReason({ blocked: true, linked: 0 }, { shell: false }), START_UNREADABLE);
   assert.match(START_UNREADABLE, /could not read the starting page/);
+  assert.equal(blockedReason({ blocked: true, linked: 0, stoppedBy: 'user' }, { shell: false }), 'Stopped before the starting page was read.');
 });
 
 test('blockedReason: blocked discovery and shell sites show no picker', () => {

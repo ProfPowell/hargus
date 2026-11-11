@@ -189,6 +189,20 @@ test('startViaFetchPage: an unreadable start page ends discovery as blocked, no 
   assert.deepEqual(thrown.unreadable, [{ url: BASE, reason: 'request failed' }]);
 });
 
+test('Stop that ends the page being read: that page is not read, not listed as unreadable', async () => {
+  let stop = false;
+  const fetchPage = async (url) => {
+    if (url === 'https://s.test/b') { stop = true; throw new Error('the tab was closed'); }
+    return { status: 200, url, html: url === BASE ? startPage('/a', '/b', '/c') : body() };
+  };
+  const d = await discover({ startUrl: BASE, startViaFetchPage: true, fetchPage, sleep: async () => {}, stopped: () => stop });
+  assert.deepEqual([d.read, d.notRead, d.stoppedBy, d.unreadable.length], [1, 2, 'user', 0]);
+
+  // Stopped while the start page was being read.
+  const s = await discover({ startUrl: BASE, startViaFetchPage: true, sleep: async () => {}, stopped: () => true, fetchPage: async () => { throw new Error('closed'); } });
+  assert.deepEqual([s.blocked, s.stoppedBy, s.unreadable.length, s.linked], [true, 'user', 0, 0]);
+});
+
 test('a fetch that fails with a reason lists that reason', async () => {
   const late = Object.assign(new Error('did not finish loading'), { reason: 'did not finish loading' });
   const d = await discover({ startUrl: BASE, startHtml: startPage('/a'), sleep: async () => {}, fetchPage: async () => { throw late; } });

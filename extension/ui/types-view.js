@@ -16,7 +16,10 @@ export const START_UNREADABLE = 'HARgus could not read the starting page, so it 
 
 /** Why the picker cannot help on this site, or null when it can. */
 export function blockedReason(discovery, grouping) {
-  if (discovery.blocked && discovery.linked === 0) return START_UNREADABLE; // the tab could not read the start page
+  if (discovery.blocked && discovery.linked === 0) {
+    // The tab route did not get past the start page: stopped there, or could not read it.
+    return discovery.stoppedBy === 'user' ? 'Stopped before the starting page was read.' : START_UNREADABLE;
+  }
   if (discovery.blocked) return 'HARgus could not tell page types apart on this site: most pages answered with a sign-in page or a bot check.';
   if (grouping.shell) return 'HARgus could not tell page types apart on this site: its pages are built in the browser.';
   return null;
