@@ -6,7 +6,7 @@ import { getSettings } from '../browser/settings.js';
 import { getPlugins } from '../plugins/index.js';
 import { profileFromSettings } from '../core/score.js';
 import { compareReadings, conditions, compareRounds, MAX_SITES } from '../core/compare.js';
-import { roundState } from '../core/sets.js';
+import { roundState, isSiteSet } from '../core/sets.js';
 import { renderCompare, compareDocument, roundPicker, roundProgress } from './compare-view.js';
 import { html, toast, download, exportAssets } from './render.js';
 
@@ -84,6 +84,7 @@ async function roundSites(round, state, links) {
 async function fromSet(setId, params) {
   const set = await getSet(setId);
   if (!set) return { message: 'This set no longer exists.' };
+  if (isSiteSet(set)) return { message: "This is a set of one site's pages. Open it from the library.", title: set.name };
   if (!set.rounds.length) return { message: 'This set has no rounds yet.', title: set.name };
   const { running } = await setStatus();
   const alive = running === set.id;

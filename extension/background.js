@@ -6,6 +6,7 @@ import { saveReading, saveViewsPatch, getSet, saveSet } from './browser/store.js
 import { getPlugins } from './plugins/index.js';
 import { addStep, badgeFor, labelFor } from './core/progress.js';
 import { runRound } from './core/round.js';
+import { isSiteSet } from './core/sets.js';
 
 const status = new Map(); // tabId → latest progress
 const starting = new Set(); // tabIds with a capture/record/stop in flight before the session registers
@@ -271,11 +272,14 @@ async function recordSet(set, r) {
     // The compare tab opened at the start already shows the result: bring it forward rather than open a second one.
     const shown = r.compareTab != null && await chrome.tabs.update(r.compareTab, { active: true }).then((t) => t, () => null);
     if (shown) await chrome.windows.update(shown.windowId, { focused: true }).catch(() => {});
-    else await chrome.tabs.create({ windowId: r.windowId, url: compareUrl(set.id), active: true }).catch(() => chrome.tabs.create({ url: compareUrl(set.id) })).catch(() => {});
+    else await chrome.tabs.create({ windowId: r.windowId, url: setPageUrl(set), active: true }).catch(() => chrome.tabs.create({ url: setPageUrl(set) })).catch(() => {});
   }
 }
 
-const compareUrl = (setId) => chrome.runtime.getURL(`ui/compare.html?set=${encodeURIComponent(setId)}`);
+// A site set has no compare page: its round shows on the library's Sets tab.
+const setPageUrl = (set) => (isSiteSet(set)
+  ? chrome.runtime.getURL('ui/library.html#sets')
+  : chrome.runtime.getURL(`ui/compare.html?set=${encodeURIComponent(set.id)}`));
 
 /** The window the user asked from (the sender's, else the last focused normal one), or null. */
 async function originWindow(sender) {
@@ -312,7 +316,7 @@ const handlers = {
     }
     // The progress card, in the window the user came from, while the recording window works.
     if (origin != null && origin !== r.windowId) {
-      r.compareTab = await chrome.tabs.create({ windowId: origin, url: compareUrl(set.id), active: true }).then((t) => t.id, () => null);
+      r.compareTab = await chrome.tabs.create({ windowId: origin, url: setPageUrl(set), active: true }).then((t) => t.id, () => null);
     }
     recordSet(set, r);
     return { started: true };

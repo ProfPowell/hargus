@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  parseUrlList, newSet, setFromReadings, startRound, updateSite, endRound, addToSet, roundState, SETTINGS_KEYS, sameSite,
+  parseUrlList, newSet, setFromReadings, startRound, updateSite, endRound, addToSet, roundState, SETTINGS_KEYS, sameSite, newSiteSet, isSiteSet,
 } from '../extension/core/sets.js';
 
 const settings = { device: 'desktop', throttle: 'none', bypassCache: false, runs: 1, coverage: false };
@@ -152,4 +152,37 @@ test('the store opens version 3 with a sets store', async () => {
   version ??= Number(/export const VERSION = (\d+);/.exec(src)?.[1]);
   assert.equal(version, 3);
   assert.match(src, /objectStoreNames\.contains\('sets'\)\) d\.createObjectStore\('sets', \{ keyPath: 'id' \}\)/);
+});
+
+const sitePage = (url, extra = {}) => ({ url, path: new URL(url).pathname, name: url, kind: 'content', typeId: 't1', stands: [], ...extra });
+const views = { text200: true, vision: false };
+const cov = { read: 40, linked: 60, further: 20 };
+
+test('newSiteSet: start page first, views kept whole, no cap on pages', () => {
+  const pages = Array.from({ length: 12 }, (_, i) => sitePage(`https://a.com/p${i}`));
+  pages[5] = { ...pages[5], start: true };
+  const s = newSiteSet({ name: 'a.com', startUrl: 'https://a.com/p5', settings: { ...settings, views }, pages, coverage: cov }, 7);
+  assert.equal(s.kind, 'site');
+  assert.equal(s.createdAt, 7);
+  assert.equal(s.urls.length, 12);
+  assert.equal(s.urls[0], 'https://a.com/p5');
+  assert.deepEqual(s.settings, { ...settings, views });
+  assert.deepEqual(s.site.coverage, cov);
+  assert.equal(s.site.startUrl, 'https://a.com/p5');
+  assert.equal(s.site.pages.length, 12);
+  assert.deepEqual(s.rounds, []);
+});
+
+test('isSiteSet', () => {
+  const s = newSiteSet({ name: 'x', startUrl: 'https://a.com/', settings, pages: [sitePage('https://a.com/', { start: true })], coverage: cov });
+  assert.equal(isSiteSet(s), true);
+  assert.equal(isSiteSet(newSet({ name: 'A', urls: ['https://a.com/'], settings })), false);
+  assert.equal(isSiteSet(null), false);
+});
+
+test('addToSet: a site set refuses and comes back unchanged', () => {
+  const s = newSiteSet({ name: 'x', startUrl: 'https://a.com/', settings, pages: [sitePage('https://a.com/', { start: true })], coverage: cov });
+  const r = addToSet(s, reading('r1', 'https://a.com/'));
+  assert.equal(r.error, 'Page sets are filled by Find page types');
+  assert.equal(r.set, s);
 });

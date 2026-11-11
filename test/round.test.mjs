@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runRound, deadlineFor, SITE_DEADLINE_MS } from '../extension/core/round.js';
-import { newSet, roundState } from '../extension/core/sets.js';
+import { newSet, newSiteSet, roundState } from '../extension/core/sets.js';
 
 const settings = { device: 'desktop', throttle: 'none', bypassCache: false, runs: 1, coverage: false };
 const makeSet = (urls) => newSet({ name: 'unis', urls, settings }, 1000);
@@ -36,6 +36,16 @@ test('deadline: 300 s per run, 1 run by default', () => {
   assert.equal(SITE_DEADLINE_MS, 300_000);
   assert.equal(deadlineFor({ runs: 3 }), 900_000);
   assert.equal(deadlineFor({}), 300_000);
+});
+
+test('a round passes the set settings, views included, to capture', async () => {
+  const views = { text200: true };
+  const page = { url: 'https://a.com/', path: '/', name: 'Home', kind: 'section', typeId: null, stands: [], start: true };
+  const set = newSiteSet({ name: 'site', startUrl: page.url, settings: { ...settings, views }, pages: [page], coverage: { read: 1, linked: 1, further: 0 } }, 1000);
+  const got = [];
+  await runRound(set, fakeDeps({ capture: async (tabId, s) => { got.push(s); return 'r1'; } }));
+  assert.deepEqual(got[0].views, views);
+  assert.equal(got[0].mode, 'reload');
 });
 
 test('sites run in order, one at a time', async () => {

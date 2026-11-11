@@ -3,6 +3,7 @@
 import { formatBytes } from '../core/har-util.js';
 import { grade, VERDICT } from '../core/score.js';
 import { html, h } from './render.js';
+import { isSiteSet } from '../core/sets.js';
 
 export const RECORD_NO_COMPARE = "Recordings of several pages can't be compared yet";
 
@@ -28,7 +29,7 @@ export function cardHtml(r, opts) {
       ${sevs.length ? html`<div class="chips">${sevs.map((s) => html`<span class="chip" title="${s} findings">${h.sev(s, { word: false, sr: `${c[s]} ${s}` })} <span aria-hidden="true">${c[s]}</span></span>`)}</div>` : ''}
       <div class="meta">${new Date(r.capturedAt).toLocaleString()} · ${r.entries} requests · ${formatBytes(r.bytes)} · ${r.mode}${r.runs > 1 ? ` · ×${r.runs}` : ''}${r.device && r.device !== 'desktop' ? ` · ${r.device}` : ''}</div>
       ${r.tags?.length ? html`<div>${r.tags.map((t) => html`<span class="tag">${t}</span>`)}</div>` : ''}
-      ${mine.length ? html`<div class="chips">${mine.map((s) => html`<a class="chip set-chip" href="compare.html?set=${s.id}">${s.name}</a>`)}</div>` : ''}
+      ${mine.length ? html`<div class="chips">${mine.map((s) => html`<a class="chip set-chip" href="${isSiteSet(s) ? 'library.html#sets' : `compare.html?set=${s.id}`}">${s.name}</a>`)}</div>` : ''}
       <div class="card-actions">${selectable ? html`<button class="btn ghost" type="button" data-add-menu="${r.id}" aria-haspopup="true" aria-expanded="false">Add to set</button>` : ''}<button class="btn ghost danger" type="button" data-delete="${r.id}">Delete</button></div>
     </div>
   </article>`;
@@ -37,13 +38,41 @@ export function cardHtml(r, opts) {
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return String(url); } };
 
 // The recording round in one line: the site at work, or how many have finished between sites.
-function progressLine(round) {
+function progressLine(round, noun = 'site') {
   const rs = round?.readings || [];
   if (!rs.length) return '';
   const i = rs.findIndex((r) => r.state === 'recording' || r.state === 'analysing');
-  if (i >= 0) return `Recording · site ${i + 1} of ${rs.length}: ${hostOf(rs[i].url)}, ${rs[i].state}`;
+  if (i >= 0) return `Recording · ${noun} ${i + 1} of ${rs.length}: ${hostOf(rs[i].url)}, ${rs[i].state}`;
   const finished = rs.filter((r) => r.state === 'done' || r.state === 'failed').length;
-  return `Recording · ${finished} of ${rs.length} sites finished`;
+  return `Recording · ${finished} of ${rs.length} ${noun}s finished`;
+}
+
+const KIND_PILL = {
+  section: ['kind-section', 'section page'], content: ['kind-content', 'content page'], form: ['kind-form', 'form page'],
+};
+
+/** One site set card: its pages with kind pills and readings, progress while { running }, and its actions. */
+export function siteCardHtml(set, { running = false } = {}) {
+  const rounds = set.rounds || [];
+  const lastRound = rounds[rounds.length - 1];
+  const entries = new Map((lastRound?.readings || []).map((e) => [e.url, e]));
+  const pages = set.site?.pages || [];
+  const done = (lastRound?.readings || []).filter((e) => e.state === 'done' && e.id).length;
+  return html`<article class="set-card site-card">
+    <h3>${set.name}</h3>
+    <div class="meta">${pages.length} page types · ${done} pages recorded · ${lastRound ? `last ${new Date(lastRound.at).toLocaleDateString()}` : 'not recorded yet'}</div>
+    <div class="set-progress" data-progress="${set.id}">${running ? progressLine(lastRound, 'page') : ''}</div>
+    <ul class="site-pages">${pages.map((p) => {
+      const e = entries.get(p.url);
+      const [cls, label] = KIND_PILL[p.kind] || ['kind-none', 'unclear'];
+      return html`<li><span class="kind-pill ${cls}">${label}</span> ${e?.state === 'done' && e.id ? html`<a href="reading.html?id=${e.id}">${p.name}</a>` : html`<span>${p.name}</span>`}${e?.state === 'failed' ? html` <span class="error">failed: ${e.error}</span>` : ''}</li>`;
+    })}</ul>
+    <div class="card-actions">
+      ${done ? html`<button class="btn" type="button" data-site-punchlist="${set.id}">Site punch list (.md)</button>` : html`<button class="btn" type="button" data-site-punchlist="${set.id}" disabled aria-disabled="true">Site punch list (.md)</button>`}
+      <button class="btn" type="button" data-record="${set.id}">Record again</button>
+      <button class="btn ghost danger" type="button" data-delete-set="${set.id}">Delete</button>
+    </div>
+  </article>`;
 }
 
 /** One set card: name, site initials, round count, last round date, its three actions, and progress while { running }. */

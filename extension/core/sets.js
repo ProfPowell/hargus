@@ -38,7 +38,26 @@ export function newSet({ name, urls, settings }, now = Date.now()) {
   return { id: crypto.randomUUID(), name, createdAt: now, urls: [...urls], settings: pickSettings(settings), rounds: [] };
 }
 
-const readingUrl = (reading) => {
+/**
+ * A new empty set of one site's picked pages (see Find page types). `pages` are SitePage rows; the start page
+ * goes first in `urls`. `settings.views` is the starting reading's capture.views, kept whole so a round records
+ * the examples with the same views. No cap on pages.
+ */
+export function newSiteSet({ name, startUrl, settings, pages, coverage }, now = Date.now()) {
+  const ordered = [...pages.filter((p) => p.start), ...pages.filter((p) => !p.start)];
+  const base = pickSettings(settings);
+  return {
+    id: crypto.randomUUID(), kind: 'site', name, createdAt: now, urls: ordered.map((p) => p.url),
+    settings: settings?.views ? { ...base, views: settings.views } : base,
+    site: { startUrl, pages: ordered, coverage: { read: coverage.read, linked: coverage.linked, further: coverage.further } },
+    rounds: [],
+  };
+}
+
+/** Whether this is a set of one site's pages rather than a compare set. */
+export const isSiteSet = (set) => set?.kind === 'site';
+
+const readingUrl =(reading) => {
   const t = reading.log?._harplus?.target ?? {};
   return t.finalUrl || t.url;
 };
@@ -101,6 +120,7 @@ export function endRound(set, roundIndex, state) {
  * loaded. Returns { set, error }; a full set refuses a new site and comes back unchanged with the reason.
  */
 export function addToSet(set, reading, now = Date.now(), { finalUrls = {} } = {}) {
+  if (isSiteSet(set)) return { set, error: 'Page sets are filled by Find page types' };
   const t = reading.log?._harplus?.target ?? {};
   const own = [t.finalUrl, t.url].filter(Boolean);
   const hits = (url) => url && own.some((u) => sameSite(u, url));

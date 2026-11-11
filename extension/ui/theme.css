@@ -265,6 +265,13 @@ body { font-family: var(--font-sans); font-size: 13px; }
 
   .chips { display: flex; gap: 0.4rem; flex-wrap: wrap; }
   .chip { display: inline-flex; align-items: center; gap: 0.3rem; border: 1px solid var(--line); border-radius: 999px; padding: 0.15rem 0.6rem; font-size: 0.78rem; background: var(--surface); }
+  .kind-pill { display: inline-block; padding: 0.05rem 0.55rem; border-radius: var(--r-pill); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; color: var(--kind-c); background: var(--kind-bg); }
+  .kind-section { --kind-c: var(--accent); --kind-bg: var(--accent-soft); }
+  .kind-content { --kind-c: var(--sev-low); --kind-bg: var(--sev-low-soft); }
+  .kind-form { --kind-c: var(--sev-medium); --kind-bg: var(--sev-medium-soft); }
+  .kind-none { --kind-c: var(--sev-info); --kind-bg: var(--sev-info-soft); }
+  .site-pages { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; }
+  .site-pages li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
   button.chip { cursor: pointer; }
   button.chip[aria-pressed="false"] { opacity: 0.45; }
   .tag { display: inline-block; font: 0.75rem/1.4 var(--font-mono); padding: 0.05rem 0.45rem; margin: 0.1rem 0.25rem 0.1rem 0; border-radius: 4px; background: var(--surface-sunk); border: 1px solid var(--line); }

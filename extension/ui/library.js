@@ -4,8 +4,8 @@ import { ensureHarPlus } from '../core/harplus.js';
 import { runPlugins } from '../core/plugin-host.js';
 import { getPlugins } from '../plugins/index.js';
 import { html, toast } from './render.js';
-import { cardHtml, setCardHtml } from './library-card.js';
-import { parseUrlList, newSet, setFromReadings, addToSet } from '../core/sets.js';
+import { cardHtml, setCardHtml, siteCardHtml } from './library-card.js';
+import { parseUrlList, newSet, setFromReadings, addToSet, isSiteSet } from '../core/sets.js';
 import { MAX_SITES } from '../core/compare.js';
 
 const $ = (s) => document.querySelector(s);
@@ -54,7 +54,7 @@ async function runningSet() {
 }
 
 function renderSets() {
-  $('#set-list').innerHTML = sets.length ? String(html`${sets.map((s) => setCardHtml(s, { running: s.id === running }))}`)
+  $('#set-list').innerHTML = sets.length ? String(html`${sets.map((s) => (isSiteSet(s) ? siteCardHtml : setCardHtml)(s, { running: s.id === running }))}`)
     : String(html`<p class="empty">No sets yet. Save selected readings as a set, or choose New set to record a list of sites.</p>`);
 }
 
@@ -87,6 +87,7 @@ function showTab(name) {
   closeMenu();
 }
 for (const t of document.querySelectorAll('[data-tab]')) t.addEventListener('click', () => showTab(t.dataset.tab));
+if (location.hash === '#sets') showTab('sets');
 $('.lib-tabs').addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   const next = $('[data-tab][aria-selected="false"]');
@@ -115,8 +116,9 @@ function openMenu(btn) {
   const wasOpen = btn.getAttribute('aria-expanded') === 'true';
   closeMenu();
   if (wasOpen) return;
-  m.innerHTML = sets.length
-    ? String(html`${sets.map((s) => html`<button type="button" role="menuitem" class="btn ghost" data-add-to="${s.id}">${s.name}</button>`)}`)
+  const plain = sets.filter((s) => !isSiteSet(s));
+  m.innerHTML = plain.length
+    ? String(html`${plain.map((s) => html`<button type="button" role="menuitem" class="btn ghost" data-add-to="${s.id}">${s.name}</button>`)}`)
     : String(html`<span class="muted">No sets yet</span>`);
   m.dataset.reading = btn.dataset.addMenu;
   const r = btn.getBoundingClientRect();

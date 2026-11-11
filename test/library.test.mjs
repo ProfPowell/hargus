@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cardHtml, setCardHtml } from '../extension/ui/library-card.js';
+import { cardHtml, setCardHtml, siteCardHtml } from '../extension/ui/library-card.js';
 
 const base = { id: 'a1', title: 'Example', host: 'example.com', capturedAt: 0, entries: 3, bytes: 100, mode: 'load' };
 
@@ -67,4 +67,46 @@ test('setCardHtml: the recording set shows its progress line; others leave it em
   assert.match(String(setCardHtml(set)), /data-progress="s1"[^>]*><\/div>/);
   const between = { ...set, rounds: [{ ...round, readings: [{ url: 'https://a.com/', state: 'done' }, { url: 'https://b.org/', state: 'waiting' }] }] };
   assert.match(String(setCardHtml(between, { running: true })), /Recording · 1 of 2 sites finished/);
+});
+
+const siteSet = (rounds = []) => ({
+  id: 'w1', name: 'a.com', kind: 'site', urls: ['https://a.com/', 'https://a.com/news'], rounds,
+  site: { startUrl: 'https://a.com/', coverage: { read: 2, linked: 2, further: 0 }, pages: [
+    { url: 'https://a.com/', path: '/', name: 'Home', kind: 'section', typeId: 't0', stands: [], start: true },
+    { url: 'https://a.com/news', path: '/news', name: 'News <b>', kind: null, typeId: 't1', stands: [] }] },
+});
+
+test('siteCardHtml: counts, pages with kind pills, no compare link, no punch list yet', () => {
+  const out = String(siteCardHtml(siteSet()));
+  assert.match(out, /2 page types · 0 pages recorded · not recorded yet/);
+  assert.match(out, /<span class="kind-pill kind-section">section page<\/span>/);
+  assert.match(out, /<span class="kind-pill kind-none">unclear<\/span>/);
+  assert.match(out, /News &lt;b&gt;/);
+  assert.doesNotMatch(out, /compare\.html/);
+  assert.match(out, /data-site-punchlist="w1"[^>]*aria-disabled="true"/);
+  assert.match(out, /data-record="w1"[^>]*>Record again/);
+  assert.match(out, /data-delete-set="w1"[^>]*>Delete/);
+});
+
+test('siteCardHtml: a done page links its reading, a failed one shows its error, punch list enabled', () => {
+  const round = { at: Date.UTC(2026, 9, 31), state: 'done', readings: [
+    { url: 'https://a.com/', state: 'done', id: 'r1', error: null }, { url: 'https://a.com/news', state: 'failed', id: null, error: 'timed out' }] };
+  const out = String(siteCardHtml(siteSet([round])));
+  assert.match(out, /2 page types · 1 pages recorded · last /);
+  assert.match(out, /href="reading\.html\?id=r1"/);
+  assert.match(out, /failed: timed out/);
+  assert.doesNotMatch(out, /data-site-punchlist="w1"[^>]*(disabled|aria-disabled)/);
+});
+
+test('reading card: a site set chip links to the library, a compare set chip to compare', () => {
+  const round = { readings: [{ id: 'a1' }] };
+  const out = String(cardHtml(base, { selectable: true, sets: [{ ...siteSet([round]), name: 'S' }, { id: 's2', name: 'C', rounds: [round] }] }));
+  assert.match(out, /href="library\.html#sets"[^>]*>S</);
+  assert.match(out, /href="compare\.html\?set=s2"[^>]*>C</);
+});
+
+test('siteCardHtml: progress line says page, only while running', () => {
+  const round = { at: 1, state: 'running', readings: [{ url: 'https://a.com/', state: 'analysing', id: 'r1' }, { url: 'https://a.com/news', state: 'waiting' }] };
+  assert.match(String(siteCardHtml(siteSet([round]), { running: true })), /data-progress="w1"[^>]*>Recording · page 1 of 2: a\.com, analysing</);
+  assert.match(String(siteCardHtml(siteSet([round]))), /data-progress="w1"[^>]*><\/div>/);
 });
