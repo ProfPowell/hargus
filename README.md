@@ -185,6 +185,31 @@ not run (recording failed, a bot check, waiting or error page, nothing matched u
 or the list's block is missing) and the list is left unchanged. Deleting an item's line dismisses
 it for good; dismissed items are listed at the end of the file.
 
+### A whole site
+
+To fix a whole site, not one page, start from a site set: **Find page types on this site**
+reads the start page and the pages it links to, and groups them into types. Pick the types to
+record, record them, then export **Punch list for fixing** from the site card.
+
+The list has one section for each recorded page, and a **Site-wide** section for findings that
+every recorded page has. Fix a site-wide item once, in the shared template or header. Each
+site-wide item is marked on every page. A page stands for the pages of its type, so after a fix
+clears it, spot-check one of those.
+
+```sh
+node cli/harplus.mjs recheck site.punchlist.md --url http://localhost:4321
+node cli/harplus.mjs recheck site.punchlist.md --url http://localhost:4321 --only /products/a
+```
+
+`--url` takes the site's address only: scheme, host and port. Every page is recorded at its own
+path. `--only <path>` rechecks one page; the others keep their marks. `--path` and `--reading`
+are for single pages; `--readings <dir>` takes saved readings, one `<encoded path>.har` for each
+page. Page types are not found again on a recheck: the list's pages are the pages.
+
+A page that cannot be checked is marked can't check, and the exit code is at least **1**. Exit
+**2** means no page could be checked, the list's block is unreadable, or an option is wrong; the
+file is then left unchanged.
+
 ## Extend it
 
 - **In-repo plugin:** one ES module that default-exports `{ id, name, phase, run() }`, added to

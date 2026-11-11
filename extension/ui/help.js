@@ -60,6 +60,10 @@ export function helpOverlay() {
       <p>Export a punch list from a one-page reading to get what is worth fixing, high, medium and low only. Each item has an ID that stays the same between readings, and a tag: Page, Deploy or Timing. Claude, or a person, works through the list, then runs hargus recheck to record the page again and mark each item fixed or still there, locally, before deploy.</p>
     </section>
     <section>
+      <h3>Find page types on this site</h3>
+      <p>On a site set, Find page types reads the start page and the pages it links to, one click deep, and groups them into types such as product or article. Record the types you pick, then export a site punch list: findings every page has are site-wide, the rest sit under their page. Run hargus recheck with the site address to check them all again.</p>
+    </section>
+    <section>
       <h3>Comparing sites</h3>
       <p>The compare page puts 2 to 8 readings side by side, all scored with the same scoring profile. The highest score wins each area and overall; scores within 3 points, or within the range of their runs, tie. A warning at the top means the sites were recorded differently, such as on another device, which can explain some differences. For before and after, choose Record again on a set and compare its rounds.</p>
     </section>

@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync,readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toPluginResult } from '../examples/remote-lighthouse/server.mjs';
 import { whois } from '../cli/whois.mjs';
+import { pluginReading } from './helpers.mjs';
 
 const CLI = fileURLToPath(new URL('../cli/harplus.mjs', import.meta.url));
 const FIXTURE = fileURLToPath(new URL('./fixtures/local-site.har', import.meta.url));
@@ -383,4 +384,124 @@ test('recorder: settings merge capture, plugins (with options), keys and lookups
   assert.deepEqual(out.scoring, { profile: 'general' });
   assert.deepEqual(stored.plugins.carbon.options, { endpoint: 'a', keep: 1 }, 'stored settings are not changed');
   assert.deepEqual(recorderSettings({}, {}), { capture: {}, plugins: { history: { enabled: false } }, ui: { openWhenDone: false } });
+});
+
+// ---- site punch list recheck ----
+
+const SITE_ORIGIN = 'https://shop.example';
+const sHsts = { id: 'missing-hsts', severity: 'medium', category: 'security', title: 'No HSTS header' };
+const sBig = { id: 'big', severity: 'high', category: 'quality', title: 'Big CSS' };
+const SITE_PAGES = ['/', '/a', '/b'];
+/** A reading of `path` whose main document answered `status`, with `findings` under one plugin. */
+function siteReading(path, findings, status = 200) {
+  const r = pluginReading(`${SITE_ORIGIN}${path}`, { css: { area: 'content', findings } });
+  r.log.entries.push({ _resourceType: 'document', request: { method: 'GET', url: `${SITE_ORIGIN}${path}` }, response: { status } });
+  return r;
+}
+/** A temp dir with the exported site list (HSTS on every page, Big CSS on / and /a) and an empty readings dir. */
+async function siteFixture() {
+  const { newSiteSet } = await import('../extension/core/sets.js');
+  const { sitePunch, sitePunchMarkdown } = await import('../extension/core/site-punchlist.js');
+  const { getPlugins } = await import('../extension/plugins/index.js');
+  const found = { '/': [sHsts, sBig], '/a': [sHsts, sBig], '/b': [sHsts] };
+  const pages = SITE_PAGES.map((path) => ({ url: `${SITE_ORIGIN}${path}`, path, name: `Page ${path}`, kind: 'content', typeId: null, stands: [] }));
+  const set = newSiteSet({ name: 'shop.example', startUrl: `${SITE_ORIGIN}/`, settings: { device: 'desktop', throttle: 'none', runs: 1 }, pages, coverage: { read: 3, linked: 3, further: 0 } }, 1_760_000_000_000);
+  const pathOf = (p) => p.path || new URL(p.url).pathname;
+  const readings = Object.fromEntries(set.site.pages.map((p) => [p.url, siteReading(pathOf(p), found[pathOf(p)])]));
+  const entries = set.site.pages.map((p) => ({ url: p.url, id: 'r', error: null, state: 'done' }));
+  const full = { ...set, rounds: [{ at: 1_760_000_000_000, state: 'done', readings: entries }] };
+  const dir = SCRATCH();
+  const listFile = join(dir, 'site.md');
+  writeFileSync(listFile, sitePunchMarkdown(full, sitePunch(full, readings, { plugins: getPlugins() })));
+  const readingsDir = join(dir, 'readings');
+  mkdirSync(readingsDir);
+  const put = (path, findings, status) => writeFileSync(join(readingsDir, `${encodeURIComponent(path)}.har`), JSON.stringify(siteReading(path, findings, status)));
+  return { dir, listFile, readings: readingsDir, put };
+}
+const siteRun = (f, extra = []) => run(['recheck', f.listFile, '--url', SITE_ORIGIN, '--readings', f.readings, ...extra]);
+
+test('cli recheck, site list: unchanged site exits 1 with the summary line and a line per page', async () => {
+  const f = await siteFixture();
+  f.put('/', [sHsts, sBig]); f.put('/a', [sHsts, sBig]); f.put('/b', [sHsts]);
+  const r = siteRun(f);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stdout, /^\d+ items on 3 pages: 0 fixed, [1-9]\d* still there/);
+  for (const p of SITE_PAGES) assert.match(r.stderr, new RegExp(`✓ ${p}\\n`));
+  assert.match(readFileSync(f.listFile, 'utf8'), /^Rechecked /m);
+});
+
+test('cli recheck, site list: everything fixed exits 0', async () => {
+  const f = await siteFixture();
+  for (const p of SITE_PAGES) f.put(p, []);
+  const r = siteRun(f);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /0 still there/);
+});
+
+test('cli recheck, site list: --only rechecks one page; an unknown path exits 2', async () => {
+  const f = await siteFixture();
+  f.put('/', [sHsts, sBig]); f.put('/a', []); f.put('/b', [sHsts]);
+  const r = siteRun(f, ['--only', '/a']);
+  assert.match(r.stdout, /rechecked 1 of 3 pages/);
+  assert.equal(r.stderr.split('\n').filter((l) => l.startsWith('✓')).length, 1);
+  const bad = siteRun(f, ['--only', '/nope']);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /no page \/nope in this list/);
+});
+
+test('cli recheck, site list: a missing reading is that page can\'t check; the file is written', async () => {
+  const f = await siteFixture();
+  f.put('/', [sHsts, sBig]); f.put('/a', [sHsts, sBig]);
+  const r = siteRun(f);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /✗ \/b: no reading for this page/);
+  assert.match(readFileSync(f.listFile, 'utf8'), /"\/b":\{"status":"cantcheck"/);
+});
+
+test('cli recheck, site list: no readable page exits 2 and leaves the file untouched', async () => {
+  const f = await siteFixture();
+  const before = readFileSync(f.listFile, 'utf8');
+  const r = siteRun(f);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /no page could be checked/);
+  assert.equal(readFileSync(f.listFile, 'utf8'), before);
+});
+
+test('cli recheck, site list: --url must be the site\'s address; --path and --reading are refused', async () => {
+  const f = await siteFixture();
+  const before = readFileSync(f.listFile, 'utf8');
+  for (const url of ['http://localhost:1/x', 'http://localhost:1/?a=1', 'http://localhost:1/#top']) {
+    const r = run(['recheck', f.listFile, '--url', url, '--readings', f.readings]);
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /--url takes the site's address only \(for example http:\/\/localhost:4321\); pages come from the list/);
+  }
+  const p = run(['recheck', f.listFile, '--path', '/x', '--readings', f.readings]);
+  assert.equal(p.status, 2);
+  assert.match(p.stderr, /--path is for a single page/);
+  const rd = run(['recheck', f.listFile, '--reading', join(f.dir, 'x.har')]);
+  assert.equal(rd.status, 2);
+  assert.match(rd.stderr, /--reading is for a single page/);
+  assert.equal(readFileSync(f.listFile, 'utf8'), before);
+});
+
+test('cli recheck, site list: rechecked from another address, the list keeps its own start URL', async () => {
+  const f = await siteFixture();
+  f.put('/', [sHsts, sBig]); f.put('/a', [sHsts, sBig]); f.put('/b', [sHsts]);
+  const r = run(['recheck', f.listFile, '--url', 'http://localhost:4321', '--readings', f.readings]);
+  assert.equal(r.status, 0, r.stderr); // a local recheck: Deploy items wait for the deploy
+  const md =readFileSync(f.listFile, 'utf8');
+  assert.match(md, /"url":"https:\/\/shop\.example\/"/);
+  assert.match(md, /^<https:\/\/shop\.example\/>$/m);
+  assert.match(md, /recheck <this file> --url https:\/\/shop\.example`/);
+});
+
+test('cli recheck, site list: everything fixed on the pages read, one page unread: file written, can\'t check, exit 1', async () => {
+  const f = await siteFixture();
+  f.put('/', []); f.put('/a', []);
+  const r = siteRun(f);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /1 page could not be checked: \/b/);
+  const md = readFileSync(f.listFile, 'utf8');
+  assert.match(md, /^Rechecked /m);
+  assert.match(md, /can't check/);
 });

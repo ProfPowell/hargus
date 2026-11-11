@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureHarPlus, findings, severityCounts, summaryValue, toMarkdown } from '../extension/core/harplus.js';
 import { interstitialNotice } from '../extension/core/interstitial.js';
 import { punchItems, punchMarkdown, punchListBlocker, parsePunchList, recheckList, recheckPlugins, isLocalRecheck, pageError, pathOf, unappliedSettings } from '../extension/core/punchlist.js';
+import { listKind, parseSitePunchList, pagesToCheck, recheckSite, sitePunchMarkdown } from '../extension/core/site-punchlist.js';
 import { runPlugins, pluginEnabled } from '../extension/core/plugin-host.js';
 import { getPlugins, PHASE_LABELS } from '../extension/plugins/index.js';
 import { PROFILES, AREAS, scoreReading, profileFromSettings } from '../extension/core/score.js';
@@ -22,7 +23,7 @@ Usage:
   hargus analyze <file.har> [options]   add analysis + lookups, write a HAR-PLUS file
   hargus summary <file.har> [--md] [--report <out.html>]   print the readout and findings
   hargus punchlist <file.har> [-o out.md]   write the reading's punch list (default <name>.punchlist.md)
-  hargus recheck <list.md> [options]    record the page again and mark each item of the list
+  hargus recheck <list.md> [options]    record the page (or every page of a site list) again and mark each item
   hargus plugins                        list plugins
   (the older name "harplus" still works)
 
@@ -40,12 +41,15 @@ Options for analyze:
       --profile <id>      scoring profile: general | content | commerce | webapp | public
 
 Options for recheck:
-      --url <url>         page to record (default: the list's URL; IDs use this URL's path)
+      --url <url>         page to record (default: the list's URL; IDs use this URL's path); for a site list,
+                          the site's address only, such as http://localhost:4321 (default: the list's own)
+      --only <path>       site list: recheck just this page, such as /products/a (other pages keep their marks)
       --path <path>       path and query the IDs use instead of the URL's (when the local route differs)
   -o, --out <file>        write the rechecked list here (default: rewrite the list in place)
       --local             judge as a local server: Deploy and timing items wait for the deploy (automatic for
                           localhost, private addresses, .local/.internal/.test names, and https lists rechecked over http)
       --reading <file>    use a saved reading instead of recording (needs Playwright otherwise)
+      --readings <dir>    site list: use saved readings, one <encoded path>.har per page, instead of recording
       --timeout <S>       seconds for the recording (default 300 per timing run)
       --settings <file>   extension settings JSON (plugins, keys, lookups, remotes) for validator endpoints,
                           API keys and plugin options, matching what you set in the extension
@@ -54,6 +58,8 @@ Options for recheck:
   after-deploy and can't-check items don't count); 1: an item still there or anything new;
   2: recording failed, a bot check, waiting or error page (400 or more), nothing matched under
   another path, the list's block is missing, or bad options; the list is then left unchanged.
+  Site list: a page that could not be checked is marked can't check and the exit code is at least 1;
+  2 when no page could be checked.
   Plugins the original reading did not run stay off; on a local URL so do html-validate and
   css-validate (they upload the page) unless --settings enables them or points them at a local validator.
 
@@ -168,22 +174,36 @@ function recheckTimeout(value, runs) {
   return sec;
 }
 
-/** The new reading: a saved one (--reading), else a headless recording of `url` with the list's capture settings. */
-async function recheckReading(url, settings, opts, extra = {}) {
-  if (opts.reading) return load(opts.reading);
-  const timeoutSec = recheckTimeout(opts.timeout, settings.runs);
+/** The settings a recorder opens with: the list's capture settings written over --settings' capture.*. */
+function openSettings(settings, extra) {
   const keys = ['device', 'throttle', 'bypassCache', 'runs', 'coverage', 'views'];
   const capture = Object.fromEntries(keys.filter((k) => settings[k] !== undefined).map((k) => [k, settings[k]]));
   const extraCapture = extra.capture && typeof extra.capture === 'object' ? extra.capture : {};
-  let recorder;
+  // The list's own capture settings win over --settings for capture.*.
+  return { ...extra, capture: { ...extraCapture, ...capture, views: { ...(extraCapture.views || {}), ...(capture.views || {}) } } };
+}
+
+/** One recording by an open recorder, as a reading; a failure is a plain Error with a readable message. */
+async function recordWith(recorder, url, timeoutSec) {
   try {
-    // The list's own capture settings win over --settings for capture.*.
-    recorder = await openRecorder({ settings: { ...extra, capture: { ...extraCapture, ...capture, views: { ...(extraCapture.views || {}), ...(capture.views || {}) } } } });
     const reading = await recorder.record(url, { timeoutSec });
     if (!reading) throw new Error('no reading');
     return ensureHarPlus(reading, { fileName: 'recheck.har' });
   } catch (e) {
-    throw failure(e.message === 'timed out' ? `recording ${url} timed out after ${timeoutSec} s` : `recording ${url} failed: ${e.message}`);
+    throw new Error(e.message === 'timed out' ? `recording ${url} timed out after ${timeoutSec} s` : `recording ${url} failed: ${e.message}`);
+  }
+}
+
+/** The new reading: a saved one (--reading), else a headless recording of `url` with the list's capture settings. */
+async function recheckReading(url, settings, opts, extra = {}) {
+  if (opts.reading) return load(opts.reading);
+  const timeoutSec = recheckTimeout(opts.timeout, settings.runs);
+  let recorder;
+  try {
+    recorder = await openRecorder({ settings: openSettings(settings, extra) });
+    return await recordWith(recorder, url, timeoutSec);
+  } catch (e) {
+    throw failure(e.message.startsWith('recording ') ? e.message : `recording ${url} failed: ${e.message}`);
   } finally {
     await recorder?.close();
   }
@@ -210,11 +230,92 @@ async function extraSettings(file) {
   return value;
 }
 
+/** The site's address for a site list: scheme, host and optional port. */
+function siteBase(value, listUrl) {
+  if (value === undefined) return new URL(listUrl).origin;
+  const bad = failure("--url takes the site's address only (for example http://localhost:4321); pages come from the list");
+  let u;
+  try { u = new URL(value); } catch { throw bad; }
+  if (!/^https?:$/.test(u.protocol) || u.pathname !== '/' || u.search || u.hash) throw bad;
+  return u.origin;
+}
+
+/** hargus recheck for a site list: every listed page (or --only one), one recorder, one line per page. */
+async function recheckSiteList(file, md, opts) {
+  if (opts.path !== undefined) throw failure('--path is for a single page; a site list takes its pages from the list');
+  if (opts.reading) throw failure('--reading is for a single page; use --readings <dir> for a site list');
+  const extra = await extraSettings(opts.settings);
+  const list = parseSitePunchList(md);
+  if (!list) throw failure(`${file} has no readable punch list block: export a fresh list from the site card`);
+  const base = siteBase(opts.url, list.meta.url);
+  const { paths, error } = pagesToCheck(list, { only: opts.only });
+  if (error) throw failure(error);
+  if (!paths.length) throw failure(`${file} has no pages left to check`);
+  const settings = list.meta.settings && typeof list.meta.settings === 'object' ? list.meta.settings : {};
+  const local = isLocalRecheck(list.meta.url, `${base}/`, !!opts.local);
+  const plan = opts.readings ? { off: [], held: {} } : recheckPlugins(list.meta, { ids: getPlugins(extra).map((p) => p.id), local, extra });
+  const extraPlugins = extra.plugins && typeof extra.plugins === 'object' ? extra.plugins : {};
+  const offPlugins = Object.fromEntries(plan.off.map((id) => [id, { ...(extraPlugins[id] || {}), enabled: false }]));
+  const recordSettings = plan.off.length ? { ...extra, plugins: { ...extraPlugins, ...offPlugins } } : extra;
+  const notes = [];
+  const runs = Number(settings.runs);
+  if (!opts.readings && Number.isFinite(runs) && !RUNS.includes(runs)) {
+    notes.push(`${runs} timing runs in the list; recorded with ${nearestRuns(runs)} (the extension takes 1, 3 or 5)`);
+  }
+  const want = Number.isFinite(runs) ? { ...settings, runs: opts.readings ? runs : nearestRuns(runs) } : settings;
+  const timeoutSec = opts.readings ? 0 : recheckTimeout(opts.timeout, want.runs);
+
+  const results = {};
+  let recorder;
+  try {
+    for (const path of paths) {
+      try {
+        let reading;
+        if (opts.readings) {
+          const har = join(opts.readings, `${encodeURIComponent(path)}.har`);
+          reading = await readFile(har, 'utf8').then((t) => ensureHarPlus(JSON.parse(t), { fileName: basename(har) }), () => null);
+          if (!reading) throw new Error('no reading for this page');
+        } else {
+          recorder ||= await openRecorder({ settings: openSettings(want, recordSettings) });
+          reading = await recordWith(recorder, base + path, timeoutSec);
+        }
+        const problem = interstitialNotice(reading) || pageError(reading) || punchListBlocker(reading);
+        if (problem) throw new Error(problem);
+        results[path] = { reading };
+        process.stderr.write(`✓ ${path}\n`);
+      } catch (e) {
+        results[path] = { error: e.message };
+        process.stderr.write(`✗ ${path}: ${e.message}\n`);
+      }
+    }
+  } finally {
+    await recorder?.close();
+  }
+  if (!Object.values(results).some((r) => r.reading)) throw failure('no page could be checked. The list was not changed.');
+  const now = Date.now();
+  const out = recheckSite(list, results, { base, local: !!opts.local, now, plugins: getPlugins(), held: plan.held, only: opts.only });
+  // No baseUrl: the block keeps the list's own start URL, so a later recheck still knows where it was recorded.
+  const text = sitePunchMarkdown(out.set, out.punch, {
+    statuses: out.statuses, siteStatuses: out.siteStatuses, added: out.added, dismissed: out.dismissed,
+    dismissedPages: out.dismissedPages, checkedAt: now, summary: out.summary,
+  });
+  await writeAtomic(opts.out || file, text);
+  const first = Object.values(results).find((r) => r.reading)?.reading;
+  for (const note of [...notes, ...unappliedSettings(want, first)]) process.stderr.write(`note: ${note}\n`);
+  console.log(out.summary);
+  // A page that could not be checked leaves the site unfinished: exit 1 at least, whatever the items say.
+  const unchecked = Object.keys(results).filter((p) => results[p].error);
+  if (unchecked.length) process.stderr.write(`${unchecked.length} page${unchecked.length === 1 ? '' : 's'} could not be checked: ${unchecked.join(', ')}\n`);
+  process.exitCode = unchecked.length ? Math.max(1, out.exitCode) : out.exitCode;
+}
+
 async function recheck(file, opts) {
   if (opts.timeout !== undefined) recheckTimeout(opts.timeout, 1);
+  const source = await readFile(file, 'utf8');
+  if (listKind(source) === 'site') return recheckSiteList(file, source, opts);
   if (opts.path !== undefined && !String(opts.path).startsWith('/')) throw failure('--path must start with / (a path and query, such as /pricing?plan=pro)');
   const extra = await extraSettings(opts.settings);
-  const list = parsePunchList(await readFile(file, 'utf8'));
+  const list = parsePunchList(source);
   if (!list) throw failure(`${file} has no readable punch list block: export a fresh list from the reading`);
   const url = opts.url || list.meta.url;
   const path = opts.path || pathOf(url);
@@ -275,6 +376,7 @@ const OPTIONS = {
   reading: { type: 'string' },
   timeout: { type: 'string' },
   settings: { type: 'string' },
+  readings: { type: 'string' },
   path: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 };
