@@ -3,7 +3,7 @@
 // rendered HTML read back. One page at a time; discover.js sets the pace and the limits.
 //
 // The tab acts in the user's own browser, signed in, so it is kept on a short leash: a document request to a sign-out
-// or destructive-looking URL (the links discovery never follows, SKIP) is failed before it is sent, redirects and
+// or destructive-looking URL (the links discovery never follows, SKIP), other than the page asked for, is failed before it is sent, redirects and
 // script navigations included; a document response that would download is failed before it is read; dialogs are
 // dismissed (Cancel), and every step of a page shares one deadline. Closing the reader ends the page being read at once.
 
@@ -25,6 +25,16 @@ export function isSkipped(url) {
   try { const u = new URL(url); return SKIP.test(u.pathname + u.search); } catch { return false; }
 }
 
+/** Whether two URLs name one page: no fragment, no trailing slash. */
+export function sameUrl(a, b) {
+  const key = (s) => { const u = new URL(s); u.hash = ''; u.pathname = u.pathname.replace(/\/+$/, '') || '/'; return u.href; };
+  try { return key(a) === key(b); } catch { return false; }
+}
+
+// A paused redirect response (3xx, or one carrying Location): its own content type says nothing about the page.
+const isRedirect = (p) => (p.responseStatusCode >= 300 && p.responseStatusCode < 400)
+  || (p.responseHeaders || []).some((h) => h.name.toLowerCase() === 'location');
+
 /** Whether a paused document response would download instead of render, or is not HTML (main frame only). */
 export function notAPage(headers = [], mainFrame) {
   const get = (name) => headers.find((h) => h.name.toLowerCase() === name)?.value || '';
@@ -45,6 +55,7 @@ export async function openTabReader({ api = globalThis.chrome, loadMs = TAB_LOAD
   let docs = [];        // the Document responses seen while the current page loads: { frameId, status, url, mimeType }
   let onLoad = null;    // resolves the current page's wait for its load event
   let fail = null;      // rejects the current page: deadline, a skipped URL, a download, the tab gone
+  let requested = null; // the URL fetchPage was called with
   let blocked = null;   // why the current page's main document was failed, if it was
   let gone = null;      // why the tab can no longer be used
   let closed = false;
@@ -54,7 +65,11 @@ export async function openTabReader({ api = globalThis.chrome, loadMs = TAB_LOAD
   const paused = (p) => {
     const main = p.frameId === mainFrameId;
     let block = null;
-    if (p.responseStatusCode == null) { if (isSkipped(p.request.url)) block = SKIPPED; } else if (notAPage(p.responseHeaders, main)) block = NOT_HTML;
+    if (p.responseStatusCode == null) {
+      // The page asked for is read even if its own URL matches SKIP (only the user's starting page can: candidates
+      // are filtered before they are requested); a redirect, script navigation or frame to such a URL is not.
+      if (isSkipped(p.request.url) && !(main && sameUrl(p.request.url, requested))) block = SKIPPED;
+    } else if (!isRedirect(p) && notAPage(p.responseHeaders, main)) block = NOT_HTML;
     send(block ? 'Fetch.failRequest' : 'Fetch.continueRequest', block ? { requestId: p.requestId, errorReason: 'BlockedByClient' } : { requestId: p.requestId }).catch(() => {});
     if (block && main) {
       blocked = block;
@@ -116,6 +131,7 @@ export async function openTabReader({ api = globalThis.chrome, loadMs = TAB_LOAD
     if (gone) throw failure(`the tab is gone (${gone})`);
     docs = [];
     blocked = null;
+    requested = url;
     const stopped = new Promise((_, reject) => { fail = reject; });
     stopped.catch(() => {}); // read by the races below; never an unhandled rejection
     const timer = setTimeout(() => stopPage(LATE), loadMs);

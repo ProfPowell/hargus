@@ -2651,6 +2651,7 @@ async function main() {
 
         // The tab route on /guarded/: every page loads in one background tab, the picker finds the article type.
         await offerFor(idG);
+        site.guarded.redirects.length = 0;
         await page2.click('#read-in-tabs');
         await page2.waitForFunction(() => /Reading (the starting page|pages) in a tab/.test(document.querySelector('.pk-progress [role=status]')?.textContent));
         await page2.waitForSelector('#record', { timeout: 90_000 });
@@ -2661,6 +2662,9 @@ async function main() {
         assert.equal(await page2.locator('.pk-cover p').textContent(),
           'Read 5 of 6 pages linked from the starting page. Found 1 type and 2 one-of-a-kind pages.', 'the coverage line');
         assert.match(await page2.locator('.pk-unread li').textContent(), /\/guarded\/gone.*answered 404/, 'the dead link, read in the tab');
+        // /guarded/articles redirects with a text/plain body: the redirect is followed and the section page is read.
+        assert.deepEqual(site.guarded.redirects, ['/guarded/articles'], 'the tab met the text/plain redirect');
+        assert.ok(await rowOf('single').filter({ hasText: 'Articles' }).count(), 'the section page behind it was read');
 
         // Closing the picker part-way through the tab route closes the tab too (pagehide).
         const page3 = await context.newPage();

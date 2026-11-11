@@ -151,6 +151,7 @@ function trapPage(path) {
 export function startServer(port = 0) {
   const compare = { after: false };
   const types = { fixed: new Set() }; // the /types/ site's fixes, switched by POST /types/__fix?fixed=header,article
+  const guarded = { redirects: [] }; // /guarded/: the redirects it served to page loads
   const trap = { slowMs: 0, hits: [] }; // /trap/: the slow page's delay (POST /trap/__slow?ms=) and every request's path
   const hits = []; // [{ path, search, at, cache }] for the document, the frame's image and the streamed video, so tests can order them
   const server = createServer(async (req, res) => {
@@ -187,6 +188,12 @@ export function startServer(port = 0) {
     // sec-fetch-dest: empty) is refused, as a protected site refuses scripts.
     if (path === '/guarded' || path.startsWith('/guarded/')) {
       if (req.headers['sec-fetch-dest'] !== 'document') { res.writeHead(403, { 'content-type': 'text/html' }); return res.end('<!doctype html><title>Forbidden</title><h1>403</h1>'); }
+      // The section page adds its trailing slash, with a redirect served as text/plain (as some hosts do).
+      if (path === '/guarded/articles') {
+        guarded.redirects.push(path);
+        res.writeHead(301, { location: '/guarded/articles/', 'content-type': 'text/plain' });
+        return res.end('Moved Permanently');
+      }
       const page = typesPage(path.replace(/^\/guarded/, '/types').replace(/\/+$/, ''), types.fixed, `http://${req.headers.host}`);
       res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
       return res.end(page ? page.replaceAll('/types', '/guarded') : '<!doctype html><title>Not found</title><h1>404</h1>');
@@ -291,6 +298,7 @@ export function startServer(port = 0) {
     hits,
     compare,
     types,
+    guarded,
     trap,
     close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
   })));

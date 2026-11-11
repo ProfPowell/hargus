@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openTabReader, isSkipped, notAPage, SKIPPED, NOT_HTML } from '../extension/browser/tab-reader.js';
+import { openTabReader, isSkipped, notAPage, sameUrl, SKIPPED, NOT_HTML } from '../extension/browser/tab-reader.js';
 
 const MAIN = 'F1';
 const PAGE = '<html><body><main><p>hello</p></main></body></html>';
@@ -118,6 +118,61 @@ test('a document request to a sign-out URL is failed before it is sent and the p
   assert.equal(c.sent('Page.stopLoading').length, 1);
   assert.equal(c.sent('Runtime.evaluate').length, 0, 'nothing is read');
   await r.close();
+});
+
+test('a redirect response is let through whatever its content type', async () => {
+  const c = fakeChrome({
+    'Page.navigate': ({ url }, emit) => {
+      emit('Fetch.requestPaused', {
+        requestId: 'r1', frameId: MAIN, request: { url }, responseStatusCode: 302,
+        responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }, { name: 'Location', value: 'https://s.test/a/' }],
+      });
+      setTimeout(() => {
+        emit('Network.responseReceived', { type: 'Document', frameId: MAIN, response: { status: 200, url: 'https://s.test/a/', mimeType: 'text/html' } });
+        emit('Page.loadEventFired', {});
+      });
+      return { frameId: MAIN, loaderId: 'L' };
+    },
+  });
+  const r = await openTabReader({ api: c.api, ...quick });
+  assert.equal((await r.fetchPage('https://s.test/a')).status, 200);
+  assert.deepEqual(c.sent('Fetch.continueRequest'), [{ requestId: 'r1' }]);
+  assert.deepEqual(c.sent('Fetch.failRequest'), []);
+  await r.close();
+});
+
+test('the page asked for is read even when its URL matches the skip list; a navigation on to one is not', async () => {
+  const start = 'https://s.test/help/unsubscribe/'; // ("rubbish-removal" does not match SKIP: "remov-al")
+  assert.equal(isSkipped(start), true);
+  let leave = false;
+  const c = fakeChrome({
+    'Page.navigate': ({ url }, emit) => {
+      emit('Fetch.requestPaused', { requestId: 'r1', frameId: MAIN, request: { url: url.replace(/\/$/, '') } }); // no trailing slash: still the page
+      setTimeout(() => {
+        if (leave) emit('Fetch.requestPaused', { requestId: 'r2', frameId: MAIN, request: { url: 'https://s.test/logout' } });
+        emit('Network.responseReceived', { type: 'Document', frameId: MAIN, response: { status: 200, url, mimeType: 'text/html' } });
+        emit('Page.loadEventFired', {});
+      });
+      return { frameId: MAIN, loaderId: 'L' };
+    },
+    'Fetch.continueRequest': () => ({}),
+  });
+  const r = await openTabReader({ api: c.api, settleMs: 20, loadMs: 500 });
+  assert.equal((await r.fetchPage(start)).status, 200, 'the starting page is read');
+  assert.deepEqual(c.sent('Fetch.failRequest'), []);
+  // A frame at a skip-listed URL is still failed, even the same URL.
+  c.emit('Fetch.requestPaused', { requestId: 'f1', frameId: 'child', request: { url: start } });
+  assert.deepEqual(c.sent('Fetch.failRequest'), [{ requestId: 'f1', errorReason: 'BlockedByClient' }]);
+  leave = true;
+  assert.equal(await reasonOf(r.fetchPage(start)), SKIPPED, 'the same page sending the browser on to /logout');
+  assert.deepEqual(c.sent('Fetch.failRequest').at(-1), { requestId: 'r2', errorReason: 'BlockedByClient' });
+  await r.close();
+});
+
+test('sameUrl ignores a trailing slash and the fragment', () => {
+  assert.equal(sameUrl('https://s.test/a/', 'https://s.test/a#x'), true);
+  assert.equal(sameUrl('https://s.test/a', 'https://s.test/a?x=1'), false);
+  assert.equal(sameUrl('https://s.test/a', 'not a url'), false);
 });
 
 test('a document that would download is failed and listed as not an HTML page', async () => {
