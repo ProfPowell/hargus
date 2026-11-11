@@ -441,9 +441,19 @@ test('cli recheck, site list: everything fixed exits 0', async () => {
 test('cli recheck, site list: --only rechecks one page; an unknown path exits 2', async () => {
   const f = await siteFixture();
   f.put('/', [sHsts, sBig]); f.put('/a', []); f.put('/b', [sHsts]);
+  const { parseSitePunchList } = await import('../extension/core/site-punchlist.js');
+  const before = parseSitePunchList(readFileSync(f.listFile, 'utf8')).meta;
   const r = siteRun(f, ['--only', '/a']);
   assert.match(r.stdout, /rechecked 1 of 3 pages/);
   assert.equal(r.stderr.split('\n').filter((l) => l.startsWith('✓')).length, 1);
+  const after = parseSitePunchList(readFileSync(f.listFile, 'utf8')).meta;
+  const itemOn = (meta, path) => Object.entries(meta.items).find(([, e]) => e.page === path);
+  assert.equal(itemOn(after, '/a')[1].status, 'fixed');
+  assert.equal(itemOn(before, '/a')[1].status, 'open');
+  assert.deepEqual(itemOn(after, '/'), itemOn(before, '/'));
+  const [siteId] = Object.keys(after.site);
+  for (const path of ['/', '/b']) assert.deepEqual(after.site[siteId].pages[path], before.site[siteId].pages[path]);
+  assert.equal(after.site[siteId].pages['/a'].status, 'fixed');
   const bad = siteRun(f, ['--only', '/nope']);
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /no page \/nope in this list/);
@@ -488,9 +498,14 @@ test('cli recheck, site list: rechecked from another address, the list keeps its
   const f = await siteFixture();
   f.put('/', [sHsts, sBig]); f.put('/a', [sHsts, sBig]); f.put('/b', [sHsts]);
   const r = run(['recheck', f.listFile, '--url', 'http://localhost:4321', '--readings', f.readings]);
-  assert.equal(r.status, 0, r.stderr); // a local recheck: Deploy items wait for the deploy
-  const md =readFileSync(f.listFile, 'utf8');
-  assert.match(md, /"url":"https:\/\/shop\.example\/"/);
+  const { parseSitePunchList } = await import('../extension/core/site-punchlist.js');
+  const md = readFileSync(f.listFile, 'utf8');
+  const meta = parseSitePunchList(md).meta;
+  assert.equal(meta.url, 'https://shop.example/');
+  // The exit code follows from the statuses: on a local address Deploy items wait for the deploy, so nothing is still there.
+  const statuses = [...Object.values(meta.items).map((e) => e.status), ...Object.values(meta.site).flatMap((e) => Object.values(e.pages).map((p) => p.status))];
+  assert.ok(statuses.length >= 5 && statuses.every((s) => s === 'deploy'), statuses.join());
+  assert.equal(r.status, 0, r.stderr);
   assert.match(md, /^<https:\/\/shop\.example\/>$/m);
   assert.match(md, /recheck <this file> --url https:\/\/shop\.example`/);
 });
