@@ -3,7 +3,8 @@ import { getSettings } from '../browser/settings.js';
 import { ensureHarPlus } from '../core/harplus.js';
 import { runPlugins } from '../core/plugin-host.js';
 import { getPlugins } from '../plugins/index.js';
-import { html, toast } from './render.js';
+import { html, toast, download } from './render.js';
+import { sitePunch, sitePunchMarkdown, siteBlocker } from '../core/site-punchlist.js';
 import { cardHtml, setCardHtml, siteCardHtml } from './library-card.js';
 import { parseUrlList, newSet, setFromReadings, addToSet, isSiteSet } from '../core/sets.js';
 import { MAX_SITES } from '../core/compare.js';
@@ -217,9 +218,30 @@ $('#new-set').addEventListener('submit', async (e) => {
   if (record) recordSet(set.id); else toast(`Saved set ${name}`);
 });
 
+/** Download a site set's punch list from its last round's readings; a blocker or failure shows as a toast. */
+async function exportSitePunchList(id) {
+  try {
+    const set = sets.find((s) => s.id === id);
+    if (!set) { toast('That set is gone'); return; }
+    const entries = set.rounds[set.rounds.length - 1]?.readings || [];
+    const readings = {};
+    for (const p of set.site.pages) {
+      const e = entries.find((x) => x.url === p.url);
+      readings[p.url] = e?.state === 'done' && e.id ? (await getReading(e.id)) || null : null;
+    }
+    const blocker = siteBlocker(set, readings);
+    if (blocker) { toast(blocker, 5000); return; }
+    const plugins = getPlugins(await getSettings());
+    const host = new URL(set.site.startUrl).host.replace(/[^a-z0-9.-]/gi, '-');
+    download(`${host}.site.punchlist.md`, sitePunchMarkdown(set, sitePunch(set, readings, { plugins })), 'text/markdown');
+  } catch (err) { toast(err.message, 5000); }
+}
+
 $('#set-list').addEventListener('click', async (e) => {
   const rec = e.target.closest('[data-record]');
   if (rec) { recordSet(rec.dataset.record); return; }
+  const punch = e.target.closest('[data-site-punchlist]');
+  if (punch) { if (punch.getAttribute('aria-disabled') !== 'true') exportSitePunchList(punch.dataset.sitePunchlist); return; }
   const btn = e.target.closest('[data-delete-set]');
   if (!btn) return;
   if (await runningSet() === btn.dataset.deleteSet) { toast('This set is recording'); return; }

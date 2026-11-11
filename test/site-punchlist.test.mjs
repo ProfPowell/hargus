@@ -1,0 +1,248 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { pluginReading } from './helpers.mjs';
+import { newSiteSet } from '../extension/core/sets.js';
+import { itemId, BLOCK_LINE } from '../extension/core/punchlist.js';
+import { SITE_SCOPE, siteItemId, sitePunch, sitePunchMarkdown, siteBlocker } from '../extension/core/site-punchlist.js';
+
+const ORIGIN = 'https://shop.example';
+const hsts = { id: 'missing-hsts', severity: 'medium', category: 'security', title: 'No HSTS header' };
+const big = { id: 'big', severity: 'high', category: 'quality', title: 'Big CSS' };
+const tiny = { id: 'tiny-text', severity: 'low', category: 'accessibility', title: 'Tiny text' };
+const small = { id: 'small-targets', severity: 'low', category: 'accessibility', title: 'Small targets' };
+
+const stands = Array.from({ length: 27 }, (_, i) => `${ORIGIN}/products/p${i + 1}`);
+const PAGES = [
+  { url: `${ORIGIN}/products/a`, path: '/products/a', name: 'Product page', kind: 'content', typeId: 't1', stands },
+  { url: `${ORIGIN}/`, path: '/', name: 'Home', kind: 'section', typeId: null, stands: [], start: true },
+  { url: `${ORIGIN}/about`, path: '/about', name: 'About', kind: 'content', typeId: null, stands: [] },
+];
+
+/**
+ * A site set of PAGES with one done round, and its readings: `found` maps a path to its plugin results
+ * ({ id: { area?, findings } }); a path mapped to null was not recorded (its round entry failed with `error`).
+ */
+function site(found, { pages = PAGES, error } = {}) {
+  const set = newSiteSet({
+    name: 'shop.example', startUrl: `${ORIGIN}/`, settings: { device: 'desktop', throttle: 'none', runs: 1 }, pages,
+    coverage: { read: 12, linked: 40, further: 3 },
+  }, 1_760_000_000_000);
+  const readings = {};
+  const entries = set.site.pages.map((p) => {
+    const plugins = found[p.path];
+    readings[p.url] = plugins ? pluginReading(p.url, plugins) : null;
+    return plugins ? { url: p.url, id: `r${p.path}`, error: null, state: 'done' }
+      : { url: p.url, id: null, error: error ?? null, state: error ? 'failed' : 'waiting' };
+  });
+  return { set: { ...set, rounds: [{ at: 1_760_000_000_000, state: 'done', readings: entries }] }, readings };
+}
+
+const all = (plugins) => Object.fromEntries(PAGES.map((p) => [p.path, plugins]));
+const blockOf = (md) => {
+  const last = md.trimEnd().split('\n').at(-1);
+  return JSON.parse(last.match(BLOCK_LINE)[1]);
+};
+
+test('a finding on every recorded page is one site item, gone from each page', () => {
+  const { set, readings } = site(all({ security: { area: 'security', findings: [hsts] }, css: { findings: [big] } }));
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.equal(punch.recorded, 3);
+  assert.equal(punch.site.length, 2);
+  const s = punch.site.find((x) => x.item.rule === 'missing-hsts');
+  assert.equal(s.id, siteItemId(s.item));
+  assert.equal(s.item.id, s.id);
+  assert.deepEqual(s.pages, ['/', '/products/a', '/about']);
+  for (const p of punch.pages) assert.equal(p.items.length, 0);
+});
+
+test('a finding on 2 of 3 pages stays on both pages', () => {
+  const { set, readings } = site({
+    '/': { security: { area: 'security', findings: [hsts] } },
+    '/products/a': { security: { area: 'security', findings: [hsts] } },
+    '/about': { css: { findings: [big] } },
+  });
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.deepEqual(punch.site, []);
+  const by = Object.fromEntries(punch.pages.map((p) => [p.path, p.items.map((i) => i.rule)]));
+  assert.deepEqual(by, { '/': ['missing-hsts'], '/products/a': ['missing-hsts'], '/about': ['big'] });
+  assert.equal(punch.pages[0].items[0].id, itemId('security', 'missing-hsts', '/'));
+});
+
+test('pages keep the set order (start, types, singles) and stands become paths', () => {
+  const { set, readings } = site(all({ css: { findings: [] } }));
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.deepEqual(punch.pages.map((p) => p.path), ['/', '/products/a', '/about']);
+  const product = punch.pages[1];
+  assert.equal(product.stands.length, 27);
+  assert.equal(product.stands[0], '/products/p1');
+  assert.deepEqual([product.name, product.kind, product.typeId, product.url], ['Product page', 'content', 't1', `${ORIGIN}/products/a`]);
+});
+
+test('a rule firing twice on a page with the same subject is never site-wide', () => {
+  const dup = (title) => ({ id: 'dup', severity: 'low', category: 'quality', title });
+  const { set, readings } = site(all({ css: { findings: [dup('One'), dup('Two')] } }));
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.deepEqual(punch.site, []);
+  for (const p of punch.pages) assert.equal(p.items.length, 2);
+});
+
+test('one recorded page: no site-wide items', () => {
+  const { set, readings } = site({ '/': { security: { area: 'security', findings: [hsts] } } });
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.deepEqual(punch.site, []);
+  assert.equal(punch.recorded, 1);
+  assert.equal(punch.pages[0].items.length, 1);
+});
+
+test('a page not recorded goes to notRecorded; site-wide comes from the rest', () => {
+  const { set, readings } = site({
+    '/': { security: { area: 'security', findings: [hsts] } },
+    '/products/a': { security: { area: 'security', findings: [hsts] } },
+    '/about': null,
+  }, { error: 'timed out' });
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.deepEqual(punch.notRecorded, [{ path: '/about', name: 'About', reason: 'timed out' }]);
+  assert.equal(punch.recorded, 2);
+  assert.equal(punch.site.length, 1);
+  assert.deepEqual(punch.site[0].pages, ['/', '/products/a']);
+  assert.deepEqual(punch.pages.map((p) => p.path), ['/', '/products/a']);
+  const quiet = site({ '/': { css: { findings: [] } }, '/products/a': { css: { findings: [] } }, '/about': null });
+  assert.equal(sitePunch(quiet.set, quiet.readings, { plugins: [] }).notRecorded[0].reason, 'not recorded');
+});
+
+test('the start page failing: the site item comes from the first recorded page', () => {
+  const { set, readings } = site({
+    '/': null,
+    '/products/a': { security: { area: 'security', findings: [{ ...hsts, title: 'From product' }] } },
+    '/about': { security: { area: 'security', findings: [{ ...hsts, title: 'From about' }] } },
+  });
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.equal(punch.site[0].item.title, 'From product');
+});
+
+test('siteItemId: the same for one finding on two paths, unlike either page id', () => {
+  const a = { plugin: 'security', rule: 'missing-hsts', id: itemId('security', 'missing-hsts', '/a') };
+  const b = { plugin: 'security', rule: 'missing-hsts', id: itemId('security', 'missing-hsts', '/b') };
+  assert.equal(SITE_SCOPE, '*');
+  assert.equal(siteItemId(a), siteItemId(b));
+  assert.equal(siteItemId(a), itemId('security', 'missing-hsts', '*'));
+  assert.notEqual(siteItemId(a), a.id);
+  assert.notEqual(siteItemId(a), b.id);
+  assert.notEqual(siteItemId({ ...a, subject: 'x' }), siteItemId(a), 'the subject counts');
+});
+
+test('info and remote-plugin findings are left out', () => {
+  const info = { id: 'fyi', severity: 'info', category: 'security', title: 'FYI' };
+  const { set, readings } = site(all({
+    security: { area: 'security', findings: [info] },
+    'remote:x': { findings: [{ id: 'r', severity: 'high', category: 'quality', title: 'Remote' }] },
+  }));
+  const punch = sitePunch(set, readings, { plugins: [] });
+  assert.deepEqual(punch.site, []);
+  for (const p of punch.pages) assert.deepEqual(p.items, []);
+});
+
+test('sitePunchMarkdown: header, sections in order, page lines, block', () => {
+  const { set, readings } = site({
+    '/': { security: { area: 'security', findings: [hsts] }, css: { findings: [tiny] } },
+    '/products/a': { security: { area: 'security', findings: [hsts] }, css: { findings: [big, tiny, small] } },
+    '/about': null,
+  }, { error: 'timed out' });
+  const punch = sitePunch(set, readings, { plugins: [] });
+  const md = sitePunchMarkdown(set, punch);
+  const lines = md.split('\n');
+  assert.equal(lines[0], '# Site punch list: shop.example');
+  assert.ok(md.includes(`<${ORIGIN}/>`));
+  assert.match(md, /\nRecorded .+ · desktop · no throttling · 1 run\n/);
+  assert.ok(md.includes('Read 12 of 40 pages linked from the starting page; 1 page type recorded; 2 pages recorded. ' +
+    'Pages more than one click from the starting page were not looked at.'));
+  assert.ok(md.includes('4 items (1 high / 1 medium / 2 low): 2 site-wide, the rest on 2 pages'));
+  assert.ok(md.includes(`Recheck: \`node <path-to-hargus>/cli/harplus.mjs recheck <this file> --url ${ORIGIN}\``));
+  assert.ok(md.includes('A fix to a page type\'s template should clear the item on every page of that type: after it rechecks ' +
+    'as fixed on the recorded page, spot-check one of the pages it stands for.'));
+  assert.match(md, /--only <path>/);
+  const order = ['## How to use this list', '## Site-wide', '## Home', '## Product page', '## Not recorded'].map((h) => md.indexOf(`\n${h}\n`));
+  assert.ok(order.every((i) => i > 0), String(order));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  assert.ok(md.includes('Recorded page: `/products/a`'));
+  assert.ok(md.includes('  - **Seen on:** all 2 recorded pages'));
+  const standsLine = lines.find((l) => l.startsWith('Stands for'));
+  assert.match(standsLine, /^Stands for 27 more pages: /);
+  assert.equal((standsLine.match(/`\/products\/p\d+`/g) || []).length, 10);
+  assert.match(standsLine, /, …and 17 more$/);
+  assert.match(md, /## Not recorded\n\n- About \(`\/about`\): timed out/);
+  // Within a page: High before When you have time.
+  const product = md.slice(md.indexOf('\n## Product page\n'), md.indexOf('\n## Not recorded\n'));
+  assert.ok(product.indexOf('Big CSS') < product.indexOf('Small targets'));
+  assert.ok(!product.includes('Tiny text'), 'site-wide items are not repeated on the page');
+  assert.ok(product.indexOf('### High') < product.indexOf('### When you have time'));
+  assert.ok(!md.includes('## New since last check') && !md.includes('## Dismissed'));
+
+  const block = blockOf(md);
+  assert.equal(block.v, 2);
+  assert.equal(block.kind, 'site');
+  assert.equal(block.url, `${ORIGIN}/`);
+  assert.deepEqual(block.coverage, { read: 12, linked: 40, further: 3, types: 1 });
+  assert.deepEqual(block.ran, ['css', 'security']);
+  assert.deepEqual(block.pages.map((p) => p.path), ['/', '/products/a']);
+  assert.equal(block.pages[1].stands.length, 27);
+  assert.equal(block.pages[1].typeId, 't1');
+  const pageIds = Object.keys(block.items);
+  assert.equal(pageIds.length, 2);
+  assert.ok(pageIds.every((id) => block.items[id].status === 'open'));
+  assert.equal(block.items[itemId('css', 'big', '/products/a')].page, '/products/a');
+  const sid = siteItemId({ plugin: 'security', rule: 'missing-hsts' });
+  assert.deepEqual(block.site[sid].pages, { '/': { status: 'open' }, '/products/a': { status: 'open' } });
+  assert.equal(block.site[sid].item.title, 'No HSTS header');
+  assert.equal(block.site[sid].item.id, undefined);
+  assert.deepEqual(block.dismissed, []);
+  assert.deepEqual(block.dismissedPages, []);
+});
+
+test('sitePunchMarkdown: ran keeps plugins that finished ok on every recorded page', () => {
+  const { set, readings } = site(all({ security: { area: 'security', findings: [] }, css: { findings: [] } }));
+  readings[`${ORIGIN}/about`].log._harplus.plugins.css.status = 'error';
+  const md = sitePunchMarkdown(set, sitePunch(set, readings, { plugins: [] }));
+  assert.deepEqual(blockOf(md).ran, ['security']);
+});
+
+test('sitePunchMarkdown: after a recheck, Still on K of N pages, statuses, new and dismissed', () => {
+  const { set, readings } = site(all({ security: { area: 'security', findings: [hsts] }, css: { findings: [big] } }));
+  const punch = sitePunch(set, readings, { plugins: [] });
+  const sid = punch.site.find((s) => s.item.rule === 'missing-hsts').id;
+  const added = { page: '/about', item: { ...punch.site[0].item, id: itemId('css', 'new', '/about'), rule: 'new', title: 'New thing' } };
+  const md = sitePunchMarkdown(set, punch, {
+    siteStatuses: { [sid]: { '/': { status: 'fixed', since: '2026-11-10' }, '/products/a': { status: 'still' }, '/about': { status: 'still' } } },
+    added: [added], dismissed: [{ id: itemId('css', 'old', '/'), title: 'Old thing' }], dismissedPages: ['/gone'],
+    checkedAt: 1_760_000_000_000, summary: '2 items',
+  });
+  assert.ok(md.includes('  - **Seen on:** Still on 2 of 3 pages: `/products/a`, `/about`'));
+  assert.match(md, /\nRechecked .+ · 2 items\n/);
+  assert.match(md, /## New since last check\n\n- \[ \] \*\*New thing\*\*/);
+  assert.match(md, /## Dismissed\n\n- `HG-[0-9a-f]{8}` Old thing\n- Page `\/gone`/);
+  const block = blockOf(md);
+  assert.deepEqual(block.site[sid].pages['/'], { status: 'fixed', since: '2026-11-10' });
+  assert.equal(block.items[added.item.id].page, '/about');
+  assert.equal(block.items[added.item.id].status, 'open');
+  assert.deepEqual(block.dismissedPages, ['/gone']);
+});
+
+test('a page name with markup: heading inert, block line intact, name round-trips', () => {
+  const name = 'A `b` --> <c>\nd';
+  const pages = PAGES.map((p) => (p.path === '/about' ? { ...p, name } : p));
+  const { set, readings } = site(all({ css: { findings: [big] } }), { pages });
+  const md = sitePunchMarkdown(set, sitePunch(set, readings, { plugins: [] }));
+  assert.ok(md.includes('\n## A \\`b\\` --> \\<c> d\n'));
+  const last = md.trimEnd().split('\n').at(-1);
+  assert.match(last, BLOCK_LINE);
+  assert.equal(blockOf(md).pages.find((p) => p.path === '/about').name, name);
+});
+
+test('siteBlocker: nothing recorded, or a reading without rule ids', () => {
+  const none = site({ '/': null, '/products/a': null, '/about': null });
+  assert.equal(siteBlocker(none.set, none.readings), 'Record these pages before exporting');
+  const old = site(all({ css: { findings: [{ severity: 'high', category: 'quality', title: 'No id' }] } }));
+  assert.equal(siteBlocker(old.set, old.readings), 'Record these pages again to export a punch list');
+  const ok = site(all({ css: { findings: [big] } }));
+  assert.equal(siteBlocker(ok.set, ok.readings), null);
+});

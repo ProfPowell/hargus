@@ -10,9 +10,9 @@ import { VISION_VIEWS, shotsByView, isBreakpointView } from './views.js';
 import { JS_UNAVAILABLE } from './coverage.js';
 import { mainEntry } from './har-util.js';
 
-const INCLUDED = ['high', 'medium', 'low'];
-const SECTIONS = [['high', 'High'], ['medium', 'Medium'], ['low', 'When you have time']];
-const BLOCK = 'hargus-punchlist';
+export const INCLUDED = ['high', 'medium', 'low'];
+export const SECTIONS = [['high', 'High'], ['medium', 'Medium'], ['low', 'When you have time']];
+export const BLOCK = 'hargus-punchlist';
 /** The view option keys (DEFAULTS.capture.views in browser/settings.js; a test pins the two equal). */
 export const VIEW_KEYS = [
   'desktop', 'tablet', 'mobile', 'nojs', 'nocss', 'noimages', 'rtl', 'translated-de', 'translated-ar', 'translated-ja', 'pseudo',
@@ -46,7 +46,7 @@ const targetUrl = (reading) => {
 };
 
 /** Remote plugins (ids "remote:…") answer from someone else's server: their findings are not tracked. */
-const isRemote = (plugin) => String(plugin || '').startsWith('remote:');
+export const isRemote = (plugin) => String(plugin || '').startsWith('remote:');
 
 /** The active high/medium/low findings of built-in plugins. */
 const tracked = (reading) => findings(reading).filter((f) => INCLUDED.includes(f.severity) && !isRemote(f.plugin));
@@ -172,7 +172,7 @@ function viewSettings(reading) {
 }
 
 /** The capture settings the recheck reuses, with defaults for readings that did not store one. */
-function captureSettings(reading) {
+export function captureSettings(reading) {
   const hp = reading.log._harplus || {};
   const c = hp.capture || {};
   const pick = (k) => c[k] ?? CAPTURE_DEFAULTS[k];
@@ -186,9 +186,9 @@ function captureSettings(reading) {
 
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 /** Page-derived text as inert Markdown: one line; backslash, "<", backtick and "*" escaped so markup, code and bold stay text. */
-const text = (s) => oneLine(s).replace(/[\\<`*]/g, '\\$&');
+export const text = (s) => oneLine(s).replace(/[\\<`*]/g, '\\$&');
 /** A URL safe inside an autolink or a code span: whitespace, "<", ">" and backticks percent-encoded. */
-const safeUrl = (u) => String(u ?? '').trim().replace(/[\s<>`]/g, (ch) => encodeURIComponent(ch));
+export const safeUrl = (u) => String(u ?? '').trim().replace(/[\s<>`]/g, (ch) => encodeURIComponent(ch));
 
 /** A status as the Markdown shows it after the item's ID ('' for open). */
 function statusWords(s) {
@@ -202,7 +202,7 @@ function statusWords(s) {
 }
 
 /** One item as a Markdown checklist entry; ticked only when fixed. */
-function itemMarkdown(it, pageUrl, status) {
+export function itemMarkdown(it, pageUrl, status) {
   const s = blockStatus(status);
   const words = statusWords(s);
   const head = `- [${s.status === 'fixed' ? 'x' : ' '}] **${text(it.title)}** · ${it.severity} · ${it.tag} · \`${it.id}\`${words ? ` — ${words}` : ''}`;
@@ -217,19 +217,19 @@ function itemMarkdown(it, pageUrl, status) {
 }
 
 /** A status as the block stores it: { status, since?, reason? }, "open" when none is given. */
-function blockStatus(s) {
+export function blockStatus(s) {
   if (!s) return { status: 'open' };
   if (typeof s === 'string') return { status: s };
   return { status: s.status || 'open', ...(s.since ? { since: s.since } : {}), ...(s.reason ? { reason: s.reason } : {}) };
 }
 
 /** An item as the block keeps it (without its id, the block's key), so a fixed or unchecked item can be shown again. */
-const snapshot = (it) => Object.fromEntries(Object.entries(it).filter(([k]) => k !== 'id'));
+export const snapshot = (it) => Object.fromEntries(Object.entries(it).filter(([k]) => k !== 'id'));
 
 const ITEM_ID = /^HG-[0-9a-f]{8}(?:-\d+)?$/;
 
 /** Dismissed entries as [{ id, title }]: from IDs or { id, title } objects, valid IDs only, first of each kept. */
-function dismissedList(list) {
+export function dismissedList(list) {
   const out = new Map();
   for (const d of Array.isArray(list) ? list : []) {
     const id = typeof d === 'string' ? d : d?.id;
@@ -306,16 +306,23 @@ export function punchMarkdown(reading, items, { statuses = {}, added = [], url: 
     ]),
     dismissed: gone,
   };
-  // Page-derived strings must not open or close an HTML comment ("<" and ">" as \u003c / \u003e) nor break the
-  // block's line (U+2028 / U+2029, which JSON.stringify writes raw, as \u2028 / \u2029).
-  const json = JSON.stringify(block).replace(/[<>\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  lines.push('', `<!-- ${BLOCK} ${json} -->`);
+  lines.push('', blockLine(block));
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * The block as the list's last line, `<!-- hargus-punchlist {json} -->`. Page-derived strings must not open or close
+ * an HTML comment ("<" and ">" as \u003c / \u003e) nor break the line (U+2028 / U+2029, which JSON.stringify writes
+ * raw, as \u2028 / \u2029).
+ */
+export function blockLine(block) {
+  const json = JSON.stringify(block).replace(/[<>\u2028\u2029]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return `<!-- ${BLOCK} ${json} -->`;
 }
 
 // ---- Recheck ----
 
-const BLOCK_LINE = new RegExp(`^<!-- ${BLOCK} (\\{[^\\n]*\\}) -->\\s*$`);
+export const BLOCK_LINE = new RegExp(`^<!-- ${BLOCK} (\\{[^\\n]*\\}) -->\\s*$`);
 const CHECKBOX = /^\s*[-*] \[[ xX]\] /;
 const ID_TOKEN = /`(HG-[0-9a-f]{8}(?:-\d+)?)`/g;
 const BARE_ID = /(?:^|\s)(HG-[0-9a-f]{8}(?:-\d+)?)\s*$/;

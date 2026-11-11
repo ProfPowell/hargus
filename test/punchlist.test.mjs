@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createReading, makeTarget } from '../extension/core/harplus.js';
+import { pluginReading as reading } from './helpers.mjs';
 import { itemId, pathOf, punchItems, hasRuleIds, punchListBlocker, punchMarkdown, VIEW_KEYS, parsePunchList, isLocalUrl, isLocalRecheck, recheckList, recheckPlugins, pageError, unappliedSettings } from '../extension/core/punchlist.js';
 import { JS_UNAVAILABLE } from '../extension/core/coverage.js';
 import { DEFAULTS } from '../extension/browser/settings.js';
@@ -10,14 +10,6 @@ const blockOf = (md) => {
   return JSON.parse(last.slice('<!-- hargus-punchlist '.length, -' -->'.length));
 };
 
-/** A reading of `url` whose plugin results are `plugins` ({ id: { area?, findings } }). */
-function reading(url, plugins, capture = {}) {
-  const r = createReading({ entries: [], target: makeTarget(url, 'Shop', url), capture });
-  r.log._harplus.plugins = Object.fromEntries(Object.entries(plugins).map(([id, p]) => [id, {
-    id, name: p.name || id, area: p.area || 'build', status: 'ok', summary: [], findings: p.findings,
-  }]));
-  return r;
-}
 
 const hsts = { id: 'missing-hsts', severity: 'medium', category: 'security', title: 'No HSTS header' };
 

@@ -1,4 +1,15 @@
 import assert from 'node:assert/strict';
+import { createReading, makeTarget } from '../extension/core/harplus.js';
+
+/** A reading of `url` whose plugin results are `plugins` ({ id: { area?, findings } }). */
+export function pluginReading(url, plugins, capture = {}) {
+  const r = createReading({ entries: [], target: makeTarget(url, 'Shop', url), capture });
+  r.log._harplus.plugins = Object.fromEntries(Object.entries(plugins).map(([id, p]) => [id, {
+    id, name: p.name || id, area: p.area || 'build', status: 'ok', summary: [], findings: p.findings,
+  }]));
+  return r;
+}
+
 // Shared test helpers: synthetic CDP traffic and a routing fetch mock.
 export const W = 1_760_000_000; // wall-clock seconds
 const timing = (requestTime) => ({
