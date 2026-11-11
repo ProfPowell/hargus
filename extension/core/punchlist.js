@@ -334,14 +334,24 @@ const BARE_ID = /(?:^|\s)(HG-[0-9a-f]{8}(?:-\d+)?)\s*$/;
  */
 export function parsePunchList(md) {
   const lines = String(md ?? '').split('\n');
-  let meta = null;
-  for (let i = lines.length - 1; i >= 0 && !meta; i--) {
-    const m = lines[i].match(BLOCK_LINE);
-    if (!m) continue;
-    try { meta = JSON.parse(m[1]); } catch { return null; }
-  }
+  const meta = readBlock(lines);
   if (!meta || meta.v !== 1 || typeof meta.url !== 'string' || !meta.url) return null;
   if (!meta.items || typeof meta.items !== 'object' || Array.isArray(meta.items)) return null;
+  return { meta, visibleIds: visibleItemIds(lines) };
+}
+
+/** The JSON of the last block line, or null when there is none or it is unreadable. */
+export function readBlock(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(BLOCK_LINE);
+    if (!m) continue;
+    try { return JSON.parse(m[1]); } catch { return null; }
+  }
+  return null;
+}
+
+/** The item IDs still on checkbox lines (the rule parsePunchList describes). */
+export function visibleItemIds(lines) {
   const visibleIds = new Set();
   for (const line of lines) {
     if (!CHECKBOX.test(line)) continue;
@@ -350,7 +360,7 @@ export function parsePunchList(md) {
     if (ids.length) visibleIds.add(ids.at(-1)[1]);
     else if (bare) visibleIds.add(bare[1]);
   }
-  return { meta, visibleIds };
+  return visibleIds;
 }
 
 /** True for a loopback or private address: 127/8, 0.0.0.0, 10/8, 172.16/12, 192.168/16, [::1], fc00::/7, fe80::/10. */
@@ -423,7 +433,7 @@ export function recheckPlugins(meta, { ids = [], local = false, extra = {} } = {
 }
 
 /** `now` as the local calendar date YYYY-MM-DD. */
-function localDate(now) {
+export function localDate(now) {
   const d = new Date(now);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -502,21 +512,38 @@ export function unappliedSettings(settings, reading) {
   return notes;
 }
 
-const ENV_TAGS = ['Deploy', 'Timing'];
+export const ENV_TAGS = ['Deploy', 'Timing'];
 
 /** True when a block entry's stored item can be shown and judged again. */
-function usableItem(x) {
+export function usableItem(x) {
   return !!x && typeof x === 'object' && typeof x.plugin === 'string' && !!x.plugin && typeof x.title === 'string' &&
     INCLUDED.includes(x.severity) && typeof x.tag === 'string' && Array.isArray(x.places);
 }
 
 /** A stand-in for a block entry whose stored item is damaged: shown and kept as can't check. */
-function damagedItem(id, x) {
+export function damagedItem(id, x) {
   const o = x && typeof x === 'object' ? x : {};
   return {
     id, plugin: '', rule: '', severity: INCLUDED.includes(o.severity) ? o.severity : 'low', tag: 'Deploy',
     title: typeof o.title === 'string' && o.title ? o.title : 'Damaged list entry', places: [], placesTotal: 0,
   };
+}
+
+/** The date of an earlier fix in a stored status ('' when none), carried through can't check so a later fix keeps it. */
+export const earlierFix = (prev) => (['fixed', 'cantcheck'].includes(prev?.status) && typeof prev.since === 'string' ? prev.since : '');
+
+/**
+ * A listed item's status in a new reading: deploy for a Deploy/Timing item on a local recheck (found or not); still
+ * when found (`hit`); else cantcheck when its plugin is `held` back or did not finish ok, or a coverage kind or view it
+ * needs was not recorded (keeping `fixedSince`, an earlier fix's date); else fixed since `fixedSince`, or `today`.
+ */
+export function itemStatus(reading, item, { hit = false, isLocal = false, held = {}, fixedSince = '', today }) {
+  if (isLocal && ENV_TAGS.includes(item.tag)) return { status: 'deploy' };
+  if (hit) return { status: 'still' };
+  const why = Object.hasOwn(held, item.plugin) ? held[item.plugin] : null;
+  const gap = why || pluginGap(reading, item.plugin) || coverageGap(reading, item) || viewGap(reading, item);
+  return gap ? { status: 'cantcheck', reason: gap, ...(fixedSince ? { since: fixedSince } : {}) }
+    : { status: 'fixed', since: fixedSince || today };
 }
 
 /**
@@ -542,22 +569,12 @@ export function recheckList(list, reading, { url, path, local = false, now = Dat
   for (const [id, entry] of Object.entries(meta.items)) {
     if (dismissed.has(id)) continue;
     if (!visibleIds.has(id)) { dismissed.set(id, typeof entry?.item?.title === 'string' ? entry.item.title : ''); continue; }
-    const prev = blockStatus(entry && typeof entry === 'object' ? entry : null);
-    // The date of an earlier fix, carried through can't-check so a later fix keeps it.
-    const fixedSince = ['fixed', 'cantcheck'].includes(prev.status) && typeof prev.since === 'string' ? prev.since : '';
+    const fixedSince = earlierFix(blockStatus(entry && typeof entry === 'object' ? entry : null));
     const hit = found.get(id);
     const ok = hit || usableItem(entry?.item);
     const item = hit || (ok ? { id, ...entry.item } : damagedItem(id, entry?.item));
-    let status;
-    if (!ok) status = { status: 'cantcheck', reason: 'list entry damaged', ...(fixedSince ? { since: fixedSince } : {}) };
-    else if (isLocal && ENV_TAGS.includes(item.tag)) status = { status: 'deploy' };
-    else if (hit) status = { status: 'still' };
-    else {
-      const why = Object.hasOwn(held, item.plugin) ? held[item.plugin] : null;
-      const gap = why || pluginGap(reading, item.plugin) || coverageGap(reading, item) || viewGap(reading, item);
-      status = gap ? { status: 'cantcheck', reason: gap, ...(fixedSince ? { since: fixedSince } : {}) }
-        : { status: 'fixed', since: fixedSince || today };
-    }
+    const status = ok ? itemStatus(reading, item, { hit: !!hit, isLocal, held, fixedSince, today })
+      : { status: 'cantcheck', reason: 'list entry damaged', ...(fixedSince ? { since: fixedSince } : {}) };
     items.push(item);
     statuses[id] = status;
   }

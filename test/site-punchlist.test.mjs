@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { pluginReading } from './helpers.mjs';
 import { newSiteSet } from '../extension/core/sets.js';
-import { itemId, BLOCK_LINE } from '../extension/core/punchlist.js';
-import { SITE_SCOPE, siteItemId, sitePunch, sitePunchMarkdown, siteBlocker } from '../extension/core/site-punchlist.js';
+import { itemId, BLOCK_LINE, punchItems, punchMarkdown, parsePunchList } from '../extension/core/punchlist.js';
+import {
+  SITE_SCOPE, siteItemId, sitePunch, sitePunchMarkdown, siteBlocker, listKind, parseSitePunchList, pagesToCheck, recheckSite,
+} from '../extension/core/site-punchlist.js';
 
 const ORIGIN = 'https://shop.example';
 const hsts = { id: 'missing-hsts', severity: 'medium', category: 'security', title: 'No HSTS header' };
@@ -245,4 +247,278 @@ test('siteBlocker: nothing recorded, or a reading without rule ids', () => {
   assert.equal(siteBlocker(old.set, old.readings), 'Record these pages again to export a punch list');
   const ok = site(all({ css: { findings: [big] } }));
   assert.equal(siteBlocker(ok.set, ok.readings), null);
+});
+
+// ---- Read back and recheck ----
+
+const NOW = new Date(2026, 10, 10, 12).getTime();
+const LATER = new Date(2026, 10, 12, 12).getTime();
+const fresh = { id: 'fresh', severity: 'medium', category: 'quality', title: 'Fresh problem' };
+const cache = { id: 'no-cache', severity: 'low', category: 'security', title: 'No caching' };
+const SEC = (...f) => ({ area: 'security', findings: f });
+const CSS = (...f) => ({ area: 'content', findings: f }); // a content-area plugin: Page items
+/** The exported list: HSTS on every page (site-wide), Big CSS on two pages, Small targets and No caching on one each. */
+const BASE = {
+  '/': { security: SEC(hsts), css: CSS(big) },
+  '/products/a': { security: SEC(hsts), css: CSS(big, small) },
+  '/about': { security: SEC(hsts, cache), css: CSS() },
+};
+const noHsts = (found) => Object.fromEntries(Object.entries(found).map(([p, pl]) => [p, { ...pl, security: SEC(...pl.security.findings.filter((f) => f !== hsts)) }]));
+
+function exported(found = BASE, opts) {
+  const { set, readings } = site(found, opts);
+  return sitePunchMarkdown(set, sitePunch(set, readings, { plugins: [] }));
+}
+/** A new reading of `path` on `origin` whose main document answered `status`. */
+function newReading(path, plugins, { origin = ORIGIN, status = 200 } = {}) {
+  const r = pluginReading(`${origin}${path}`, plugins);
+  r.log.entries.push({ _resourceType: 'document', request: { method: 'GET', url: `${origin}${path}` }, response: { status } });
+  return r;
+}
+const results = (byPath, opts) => Object.fromEntries(Object.entries(byPath).map(([p, pl]) => [p, { reading: newReading(p, pl, opts) }]));
+const recheck = (md, res, opts = {}) => recheckSite(parseSitePunchList(md), res, { base: ORIGIN, now: NOW, plugins: [], ...opts });
+/** The rechecked list as Markdown, as the CLI will write it. */
+const written = (out, now = NOW) => sitePunchMarkdown(out.set, out.punch, {
+  statuses: out.statuses, siteStatuses: out.siteStatuses, added: out.added, dismissed: out.dismissed,
+  dismissedPages: out.dismissedPages, checkedAt: now, summary: out.summary,
+});
+const SID = siteItemId({ plugin: 'security', rule: 'missing-hsts' });
+const lineWith = (md, id) => md.split('\n').find((l) => l.startsWith('- [') && l.includes(`\`${id}\``));
+
+test('recheck, unchanged: nothing fixed or new, exit 1, the same IDs written back', () => {
+  const md = exported();
+  const out = recheck(md, results(BASE));
+  assert.equal(out.exitCode, 1);
+  assert.deepEqual(out.added, []);
+  assert.ok(Object.values(out.statuses).every((s) => s.status === 'still'));
+  assert.deepEqual(Object.values(out.siteStatuses[SID]).map((s) => s.status), ['still', 'still', 'still']);
+  assert.equal(out.summary, '5 items on 3 pages: 0 fixed, 5 still there, 0 verify after deploy; 0 new');
+  const before = blockOf(md);
+  const after = blockOf(written(out));
+  assert.deepEqual(Object.keys(after.items).sort(), Object.keys(before.items).sort());
+  assert.deepEqual(Object.keys(after.site), Object.keys(before.site));
+  assert.deepEqual(after.pages, before.pages);
+});
+
+test('recheck: a site item gone from 1 of 3 pages is still there; gone from all 3 is fixed today', () => {
+  const md = exported();
+  const one = recheck(md, results({ ...BASE, '/about': { security: SEC(cache), css: CSS() } }));
+  assert.deepEqual(one.siteStatuses[SID], {
+    '/': { status: 'still' }, '/products/a': { status: 'still' }, '/about': { status: 'fixed', since: '2026-11-10' },
+  });
+  assert.match(one.summary, /: 0 fixed, 5 still there/);
+  const md1 = written(one);
+  assert.ok(md1.includes('  - **Seen on:** Still on 2 of 3 pages: `/`, `/products/a`'));
+  assert.match(md1, /- \[ \] \*\*No HSTS header\*\* · medium · Deploy · `HG-[0-9a-f]{8}` — still there/);
+
+  const all = recheck(md, results(noHsts(BASE)));
+  assert.ok(Object.values(all.siteStatuses[SID]).every((s) => s.status === 'fixed' && s.since === '2026-11-10'));
+  assert.match(all.summary, /^5 items on 3 pages: 1 fixed, 4 still there/);
+  const md2 = written(all);
+  assert.match(md2, /- \[x\] \*\*No HSTS header\*\* · medium · Deploy · `HG-[0-9a-f]{8}` — fixed 2026-11-10/);
+  assert.ok(md2.includes('  - **Seen on:** Fixed on all 3 pages'));
+});
+
+test('recheck --only: the site item is fixed on that page, never fixed overall (the false-fixed guard)', () => {
+  const md = exported();
+  // Readings of the other pages are ignored under only: those pages were not rechecked this run.
+  const out = recheck(md, results(noHsts(BASE)), { only: '/about' });
+  assert.deepEqual(out.siteStatuses[SID], {
+    '/': { status: 'open' }, '/products/a': { status: 'open' }, '/about': { status: 'fixed', since: '2026-11-10' },
+  });
+  assert.equal(out.exitCode, 1);
+  assert.equal(out.summary, '5 items on 3 pages: 0 fixed, 5 still there, 0 verify after deploy; 0 new · rechecked 1 of 3 pages');
+  assert.equal(out.statuses[itemId('css', 'big', '/')].status, 'open', 'the other pages keep their stored status');
+  const md2 = written(out);
+  assert.ok(md2.includes('  - **Seen on:** Still on 2 of 3 pages: `/`, `/products/a`'));
+  assert.ok(!/\[x\] \*\*No HSTS header/.test(md2));
+});
+
+test('recheck: a page that answered 404 marks its own items can\'t check; no site item is fixed', () => {
+  const md = exported();
+  const res = results({ '/': { security: SEC(), css: CSS(big) }, '/about': { security: SEC(cache), css: CSS() } });
+  res['/products/a'] = { error: 'the page answered 404' };
+  const out = recheck(md, res);
+  for (const rule of ['big', 'small-targets']) {
+    assert.deepEqual(out.statuses[itemId('css', rule, '/products/a')], { status: 'cantcheck', reason: 'the page answered 404' });
+  }
+  assert.deepEqual(out.statuses[itemId('css', 'big', '/')], { status: 'still' });
+  assert.deepEqual(out.siteStatuses[SID]['/products/a'], { status: 'cantcheck', reason: 'the page answered 404' });
+  assert.equal(out.siteStatuses[SID]['/'].status, 'fixed');
+  assert.match(out.summary, /: 0 fixed, 2 still there, 0 verify after deploy, 3 can't check; 0 new$/);
+  const md404 = written(out);
+  assert.match(md404, /- \[ \] \*\*No HSTS header\*\* .* — can't check: the page answered 404/);
+  assert.ok(md404.includes('  - **Seen on:** Could not check on 1 of 3 pages: `/products/a`'));
+
+  // A reading whose main document failed counts the same (pageError).
+  const res2 = results({ '/': BASE['/'], '/about': BASE['/about'] });
+  res2['/products/a'] = { reading: newReading('/products/a', noHsts(BASE)['/products/a'], { status: 500 }) };
+  const out2 = recheck(md, res2);
+  assert.equal(out2.statuses[itemId('css', 'big', '/products/a')].status, 'cantcheck');
+  assert.match(out2.statuses[itemId('css', 'big', '/products/a')].reason, /^the page returned 500/);
+  assert.equal(out2.siteStatuses[SID]['/products/a'].status, 'cantcheck');
+
+  // A page whose plugin did not run proves nothing about the site item there.
+  const out3 = recheck(md, results({ ...noHsts(BASE), '/about': { css: CSS() } }));
+  assert.deepEqual(out3.siteStatuses[SID]['/about'], { status: 'cantcheck', reason: 'security did not run' });
+  assert.equal(out3.siteStatuses[SID]['/'].status, 'fixed');
+});
+
+test('recheck on a local base: Deploy and Timing items read verify after deploy, found or not', () => {
+  const md = exported();
+  const local = { origin: 'http://localhost:4173' };
+  const out = recheck(md, results({ ...BASE, '/': { css: CSS(big) } }, local), { base: local.origin });
+  assert.deepEqual(Object.values(out.siteStatuses[SID]).map((s) => s.status), ['deploy', 'deploy', 'deploy']);
+  assert.deepEqual(out.statuses[itemId('security', 'no-cache', '/about')], { status: 'deploy' });
+  assert.deepEqual(out.statuses[itemId('css', 'big', '/')], { status: 'still' });
+  assert.match(out.summary, /: 0 fixed, 3 still there, 2 verify after deploy; 0 new$/);
+  assert.ok(written(out).includes('  - **Seen on:** To verify after deploy on 3 of 3 pages: `/`, `/products/a`, `/about`'));
+});
+
+test('recheck: a finding new on every checked page is one site item; on one page, or under --only, it stays with the page', () => {
+  const md = exported();
+  const plus = Object.fromEntries(Object.entries(BASE).map(([p, pl]) => [p, { ...pl, css: CSS(...pl.css.findings, fresh) }]));
+  const out = recheck(md, results(plus));
+  assert.equal(out.added.length, 1);
+  const [a] = out.added;
+  assert.equal(a.page, SITE_SCOPE);
+  assert.equal(a.item.id, siteItemId({ plugin: 'css', rule: 'fresh' }));
+  assert.deepEqual(a.pages, ['/', '/products/a', '/about']);
+  assert.equal(out.exitCode, 1);
+  assert.match(out.summary, /; 1 new$/);
+  const md2 = written(out);
+  assert.match(md2, /## New since last check\n\n- \[ \] \*\*Fresh problem\*\*/);
+  assert.ok(md2.includes('  - **Seen on:** all 3 recorded pages'));
+  const block = blockOf(md2);
+  assert.deepEqual(block.site[a.item.id].pages, { '/': { status: 'open' }, '/products/a': { status: 'open' }, '/about': { status: 'open' } });
+  assert.equal(block.items[a.item.id], undefined);
+
+  const oneNew = recheck(md, results({ ...BASE, '/about': { ...BASE['/about'], css: CSS(fresh) } }));
+  assert.deepEqual(oneNew.added.map((x) => [x.page, x.item.id]), [['/about', itemId('css', 'fresh', '/about')]]);
+  assert.equal(blockOf(written(oneNew)).items[itemId('css', 'fresh', '/about')].page, '/about');
+
+  const only = recheck(md, results(plus), { only: '/about' });
+  assert.deepEqual(only.added.map((x) => [x.page, x.item.id]), [['/about', itemId('css', 'fresh', '/about')]]);
+});
+
+test('recheck: a site item is never brought back as page items, even once dismissed', () => {
+  const md = exported();
+  const out = recheck(md.replace(`${lineWith(md, SID)}\n`, ''), results(BASE));
+  assert.deepEqual(out.added, []);
+  assert.deepEqual(out.dismissed.map((d) => d.id), [SID]);
+  assert.deepEqual(out.punch.site, []);
+  const again = recheck(written(out), results(BASE));
+  assert.deepEqual(again.added, [], 'its page-scoped twins stay out on the next recheck too');
+  assert.deepEqual(again.dismissed.map((d) => d.id), [SID]);
+});
+
+test('deleting a page\'s Recorded page line dismisses the page: not checked, items gone, site items no longer count it', () => {
+  const md = exported().replace('Recorded page: `/about`\n', '');
+  const list = parseSitePunchList(md);
+  assert.deepEqual([...list.visiblePages], ['/', '/products/a']);
+  assert.deepEqual(pagesToCheck(list, {}), { paths: ['/', '/products/a'] });
+  assert.deepEqual(pagesToCheck(list, { only: '/about' }), { paths: [], error: 'no page /about in this list' });
+  assert.deepEqual(pagesToCheck(list, { only: '/' }), { paths: ['/'] });
+  const out = recheck(md, results({ '/': { security: SEC(), css: CSS(big) }, '/products/a': { security: SEC(), css: CSS(big, small) } }));
+  assert.deepEqual(out.dismissedPages, ['/about']);
+  assert.deepEqual(out.punch.pages.map((p) => p.path), ['/', '/products/a']);
+  assert.ok(!Object.hasOwn(out.statuses, itemId('security', 'no-cache', '/about')));
+  assert.deepEqual(out.punch.site[0].pages, ['/', '/products/a']);
+  assert.deepEqual(Object.keys(out.siteStatuses[SID]), ['/', '/products/a']);
+  assert.equal(out.siteStatuses[SID]['/'].status, 'fixed');
+  assert.equal(out.summary, '4 items on 2 pages: 1 fixed, 3 still there, 0 verify after deploy; 0 new; 1 dismissed');
+  const md2 = written(out);
+  assert.ok(md2.includes('- Page `/about`'));
+  assert.deepEqual(pagesToCheck(parseSitePunchList(md2), {}), { paths: ['/', '/products/a'] });
+});
+
+test('recheck: everything fixed exits 0; a page never rechecked keeps exit 1', () => {
+  const md = exported();
+  const clean = { '/': { security: SEC(), css: CSS() }, '/products/a': { security: SEC(), css: CSS() }, '/about': { security: SEC(), css: CSS() } };
+  const out = recheck(md, results(clean));
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.summary, '5 items on 3 pages: 5 fixed, 0 still there, 0 verify after deploy; 0 new');
+  const only = recheck(md, results(clean), { only: '/about' });
+  assert.equal(only.exitCode, 1);
+  assert.equal(only.statuses[itemId('security', 'no-cache', '/about')].status, 'fixed');
+  // The rest already clear: --only exits 0.
+  assert.equal(recheck(written(out), results(clean), { only: '/about' }).exitCode, 0);
+});
+
+test('listKind and the two parsers tell phase 1 and site lists apart', () => {
+  const r = newReading('/', BASE['/']);
+  const page = punchMarkdown(r, punchItems(r, { plugins: [] }));
+  const md = exported();
+  assert.equal(listKind(page), 'page');
+  assert.equal(listKind(md), 'site');
+  assert.equal(listKind('just some text'), null);
+  assert.equal(listKind('<!-- hargus-punchlist {"v":3} -->'), null);
+  assert.equal(parseSitePunchList(page), null);
+  assert.equal(parsePunchList(md), null);
+  assert.equal(parseSitePunchList('<!-- hargus-punchlist {bad -->'), null);
+  const list = parseSitePunchList(md);
+  assert.equal(list.meta.kind, 'site');
+  assert.ok(list.visibleIds.has(SID));
+  assert.deepEqual([...list.visiblePages], ['/', '/products/a', '/about']);
+});
+
+test('page sections are known by their Recorded page line, never a heading: pages named "Dismissed" and "Site-wide"', () => {
+  const names = { '/': 'Site-wide', '/products/a': 'Dismissed', '/about': '' };
+  const md = exported(BASE, { pages: PAGES.map((p) => ({ ...p, name: names[p.path] })) });
+  assert.ok(md.includes('\n## /about\n\nRecorded page: `/about`'), 'an empty name shows the path');
+  assert.ok(md.includes('\n## Dismissed\n\nRecorded page: `/products/a`'));
+  const out = recheck(md, results(BASE));
+  assert.deepEqual(out.dismissed, []);
+  assert.deepEqual(out.dismissedPages, []);
+  assert.equal(out.punch.pages.length, 3);
+  // Deleting the "Dismissed" page's Recorded page line dismisses that page only.
+  const cut = recheck(md.replace('Recorded page: `/products/a`\n', ''), results(BASE));
+  assert.deepEqual(cut.dismissedPages, ['/products/a']);
+  assert.deepEqual(cut.punch.pages.map((p) => p.name), ['Site-wide', '']);
+  assert.equal(cut.statuses[itemId('css', 'big', '/')].status, 'still');
+  const md2 = written(cut);
+  assert.deepEqual(blockOf(md2).dismissedPages, ['/products/a']);
+  assert.deepEqual(pagesToCheck(parseSitePunchList(md2), {}), { paths: ['/', '/about'] });
+});
+
+test('round trip: a rechecked list rechecks again with statuses, dates, dismissals and not-recorded pages intact', () => {
+  const pages = [...PAGES, { url: `${ORIGIN}/extra`, path: '/extra', name: 'Extra', kind: 'content', typeId: null, stands: [] }];
+  const md = exported({ ...BASE, '/extra': null }, { pages, error: 'timed out' });
+  const notRecorded = /## Not recorded\n\n- Extra \(`\/extra`\): timed out/;
+  assert.match(md, notRecorded);
+  const smallId = itemId('css', 'small-targets', '/products/a');
+  const first = recheck(md.replace(`${lineWith(md, smallId)}\n`, ''), results({
+    '/': { security: SEC(), css: CSS(big, fresh) },
+    '/products/a': { security: SEC(hsts), css: CSS(big, small, fresh) },
+    '/about': { security: SEC(hsts), css: CSS(fresh) },
+  }));
+  assert.equal(first.added[0].page, SITE_SCOPE);
+  assert.deepEqual(first.dismissed.map((d) => d.id), [smallId]);
+  assert.equal(first.punch.recorded, 3, 'a not-recorded page is never counted');
+  const md1 = written(first);
+  assert.match(md1, notRecorded);
+
+  const second = recheck(md1, results({
+    '/': { security: SEC(), css: CSS(fresh) },
+    '/products/a': { security: SEC(hsts), css: CSS(big, small, fresh) },
+  }), { now: LATER });
+  assert.deepEqual(second.siteStatuses[SID], {
+    '/': { status: 'fixed', since: '2026-11-10' }, '/products/a': { status: 'still' }, '/about': { status: 'still' },
+  }, '/about was not rechecked: its stored status stands');
+  assert.equal(second.statuses[itemId('css', 'big', '/')].since, '2026-11-12');
+  assert.deepEqual(second.statuses[itemId('security', 'no-cache', '/about')], { status: 'fixed', since: '2026-11-10' });
+  assert.deepEqual(second.dismissed.map((d) => d.id), [smallId]);
+  assert.deepEqual(second.added, [], 'small targets stays dismissed; fresh is now a site item');
+  const freshId = siteItemId({ plugin: 'css', rule: 'fresh' });
+  assert.deepEqual(second.siteStatuses[freshId], { '/': { status: 'still' }, '/products/a': { status: 'still' }, '/about': { status: 'open' } });
+  const md2 = written(second, LATER);
+  assert.match(md2, notRecorded);
+  assert.ok(!md2.includes('## New since last check'));
+  assert.deepEqual(blockOf(md2).notRecorded, [{ path: '/extra', name: 'Extra', reason: 'timed out' }]);
+
+  const third = recheck(md2, {}, { now: LATER });
+  assert.deepEqual(third.statuses, second.statuses);
+  assert.deepEqual(third.siteStatuses, second.siteStatuses);
+  assert.deepEqual(third.dismissed, second.dismissed);
+  assert.deepEqual(pagesToCheck(parseSitePunchList(md2), {}), { paths: ['/', '/products/a', '/about'] });
 });

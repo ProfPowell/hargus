@@ -4,7 +4,8 @@
 import { THROTTLE_WORD } from './compare.js';
 import {
   itemId, pathOf, punchItems, hasRuleIds, INCLUDED, SECTIONS, captureSettings, text, safeUrl, itemMarkdown, blockStatus,
-  snapshot, dismissedList, blockLine,
+  snapshot, dismissedList, blockLine, readBlock, visibleItemIds, recheckList, isLocalRecheck, pageError, itemStatus,
+  earlierFix, localDate, usableItem, damagedItem,
 } from './punchlist.js';
 
 /** The path a site-wide item's ID is computed with. */
@@ -101,25 +102,39 @@ function howTo() {
 }
 
 /**
- * A site-wide item's status over its pages ({ [path]: status }), for its checkbox line: fixed when fixed everywhere
- * (since the latest fix), else still, can't check or verify after deploy when any page is, else open.
+ * A site-wide item's status over its pages ({ [path]: status }): open while no page has been rechecked; fixed when
+ * fixed on every page (since the latest fix); verify after deploy when every page is that or fixed; can't check when
+ * no page is still there or unchecked and one can't be checked; else still there. Never fixed while any page is not.
  */
 function siteStatus(byPage, paths) {
   const all = paths.map((p) => blockStatus(byPage?.[p]));
-  if (all.length && all.every((s) => s.status === 'fixed')) {
+  const every = (...st) => all.every((s) => st.includes(s.status));
+  if (!all.length || every('open')) return { status: 'open' };
+  if (every('fixed')) {
     const since = all.map((s) => s.since || '').sort().at(-1);
     return { status: 'fixed', ...(since ? { since } : {}) };
   }
-  return ['still', 'cantcheck', 'deploy'].map((st) => all.find((s) => s.status === st)).find(Boolean) || { status: 'open' };
+  if (every('deploy', 'fixed')) return { status: 'deploy' };
+  if (every('deploy', 'fixed', 'cantcheck')) return all.find((s) => s.status === 'cantcheck');
+  return { status: 'still' };
 }
 
-/** The "Seen on" line under a site-wide item: every page before a recheck, the pages it is still on after one. */
+const SEEN_WORDS = { still: 'Still on', deploy: 'To verify after deploy on', cantcheck: 'Could not check on' };
+
+/**
+ * The "Seen on" line under a site-wide item: every page before a recheck; after one, fixed on all, or the pages
+ * behind its status (not fixed when still there; verify after deploy or can't check otherwise).
+ */
 function seenOn(byPage, paths) {
-  const checked = paths.some((p) => blockStatus(byPage?.[p]).status !== 'open');
-  if (!checked) return `  - **Seen on:** all ${paths.length} recorded pages`;
-  const still = paths.filter((p) => blockStatus(byPage?.[p]).status === 'still');
-  return `  - **Seen on:** Still on ${still.length} of ${paths.length} pages${still.length ? `: ${still.map((p) => `\`${safeUrl(p)}\``).join(', ')}` : ''}`;
+  const { status } = siteStatus(byPage, paths);
+  if (status === 'open') return `  - **Seen on:** all ${paths.length} recorded pages`;
+  if (status === 'fixed') return `  - **Seen on:** Fixed on all ${plural(paths.length, 'page')}`;
+  const left = paths.filter((p) => (status === 'still' ? blockStatus(byPage?.[p]).status !== 'fixed' : blockStatus(byPage?.[p]).status === status));
+  return `  - **Seen on:** ${SEEN_WORDS[status]} ${left.length} of ${plural(paths.length, 'page')}: ${left.map((p) => `\`${safeUrl(p)}\``).join(', ')}`;
 }
+
+/** A new site-wide item from a recheck: an `added` entry { page: SITE_SCOPE, item, pages }. */
+const isSiteAdd = (a) => a.page === SITE_SCOPE && Array.isArray(a.pages);
 
 /** Items under High / Medium / When you have time sub-headings, empty sections left out. */
 function bySeverity(items, line) {
@@ -141,7 +156,8 @@ function ranOnAll(readings) {
 /**
  * The block a site punch list ends with (v 2, kind "site"). `statuses` ({ [id]: status }) and `siteStatuses`
  * ({ [id]: { [path]: status } }) are optional: every entry is open without them. `added` entries ({ page, item }) join
- * the page items as open.
+ * the page items as open; a new site-wide one ({ page: SITE_SCOPE, item, pages }) joins the site items, open on its
+ * pages. Not-recorded pages are kept so a rewritten list still lists them.
  */
 function siteBlock(set, punch, { url, statuses = {}, siteStatuses = {}, added = [], dismissed = [], dismissedPages = [] }) {
   const cov = set.site?.coverage || {};
@@ -149,13 +165,19 @@ function siteBlock(set, punch, { url, statuses = {}, siteStatuses = {}, added = 
     v: 2, kind: 'site', url, capturedAt: punch.capturedAt, settings: punch.settings, ran: punch.ran,
     coverage: { read: cov.read, linked: cov.linked, further: cov.further, types: typesRecorded(punch) },
     pages: punch.pages.map((p) => ({ path: p.path, name: p.name, kind: p.kind, typeId: p.typeId, stands: p.stands })),
+    notRecorded: punch.notRecorded.map((n) => ({ path: n.path, name: n.name, reason: n.reason })),
     items: Object.fromEntries([
       ...punch.pages.flatMap((p) => p.items.map((i) => [i.id, { page: p.path, ...blockStatus(statuses[i.id]), item: snapshot(i) }])),
-      ...added.map((a) => [a.item.id, { page: a.page, status: 'open', item: snapshot(a.item) }]),
+      ...added.filter((a) => !isSiteAdd(a)).map((a) => [a.item.id, { page: a.page, status: 'open', item: snapshot(a.item) }]),
     ]),
-    site: Object.fromEntries(punch.site.map((s) => [s.id, {
-      item: snapshot(s.item), pages: Object.fromEntries(s.pages.map((p) => [p, blockStatus(siteStatuses[s.id]?.[p])])),
-    }])),
+    site: Object.fromEntries([
+      ...punch.site.map((s) => [s.id, {
+        item: snapshot(s.item), pages: Object.fromEntries(s.pages.map((p) => [p, blockStatus(siteStatuses[s.id]?.[p])])),
+      }]),
+      ...added.filter(isSiteAdd).map((a) => [a.item.id, {
+        item: snapshot(a.item), pages: Object.fromEntries(a.pages.map((p) => [p, { status: 'open' }])),
+      }]),
+    ]),
     dismissed: dismissedList(dismissed),
     dismissedPages: [...new Set(dismissedPages.filter((p) => typeof p === 'string'))],
   };
@@ -171,7 +193,7 @@ const STANDS_SHOWN = 10;
  * section per recorded page (identified by its "Recorded page:" line, not its name), `## Not recorded`,
  * `## New since last check`, `## Dismissed`, and the block as the last line. `baseUrl` keeps the list's own start URL
  * when the punch comes from a recheck of another host; `checkedAt` and `summary` add a "Rechecked" line; `added`
- * entries are { page: path, item }; `dismissed` (IDs or { id, title }) and `dismissedPages` (paths) are kept in the
+ * entries are { page: path, item }, or { page: SITE_SCOPE, item, pages } for a new site-wide item; `dismissed` (IDs or { id, title }) and `dismissedPages` (paths) are kept in the
  * block and listed under `## Dismissed`.
  */
 export function sitePunchMarkdown(set, punch, {
@@ -205,15 +227,15 @@ export function sitePunchMarkdown(set, punch, {
   ];
   if (checkedAt != null) lines.push('', `Rechecked ${new Date(checkedAt).toLocaleString()}${summary ? ` · ${text(summary)}` : ''}`);
   lines.push('', ...howTo());
+  const startPage = punch.pages[0]?.url || startUrl;
   if (punch.site.length) {
-    const startPage = punch.pages[0]?.url || startUrl;
     lines.push('', '## Site-wide', ...bySeverity(punch.site.map((x) => x.item), (it) => {
       const site = punch.site.find((x) => x.id === it.id);
       return `${itemMarkdown(it, startPage, siteStatus(siteStatuses[it.id], site.pages))}\n${seenOn(siteStatuses[it.id], site.pages)}`;
     }));
   }
   for (const p of punch.pages) {
-    lines.push('', `## ${text(p.name)}`, '', `Recorded page: \`${safeUrl(p.path)}\``);
+    lines.push('', `## ${text(p.name) || text(p.path)}`, '', `Recorded page: \`${safeUrl(p.path)}\``);
     if (p.stands.length) {
       const shown = p.stands.slice(0, STANDS_SHOWN).map((x) => `\`${safeUrl(x)}\``).join(', ');
       const more = p.stands.length - STANDS_SHOWN;
@@ -227,7 +249,8 @@ export function sitePunchMarkdown(set, punch, {
   }
   if (added.length) {
     const urlOf = (path) => punch.pages.find((p) => p.path === path)?.url || path;
-    lines.push('', '## New since last check', '', ...added.map((a) => itemMarkdown(a.item, urlOf(a.page))));
+    lines.push('', '## New since last check', '', ...added.map((a) => (isSiteAdd(a)
+      ? `${itemMarkdown(a.item, startPage)}\n${seenOn(null, a.pages)}` : itemMarkdown(a.item, urlOf(a.page)))));
   }
   // Not checkbox lines: a dismissed ID listed here is never read back as an item.
   if (block.dismissed.length || block.dismissedPages.length) {
@@ -237,4 +260,199 @@ export function sitePunchMarkdown(set, punch, {
   }
   lines.push('', blockLine(block));
   return `${lines.join('\n')}\n`;
+}
+
+// ---- Read back and recheck ----
+
+const RECORDED_PAGE = /^\s*Recorded page: `([^`]*)`\s*$/;
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const originOf = (url) => {
+  try { return new URL(String(url)).origin; } catch { return ''; }
+};
+
+/** Which punch list `md` is, from its block: 'page' (v 1), 'site' (v 2, kind site), or null. */
+export function listKind(md) {
+  const meta = readBlock(String(md ?? '').split('\n'));
+  if (meta?.v === 1) return 'page';
+  if (meta?.v === 2 && meta.kind === 'site') return 'site';
+  return null;
+}
+
+/**
+ * A site punch list read back: { meta (the block), visibleIds (IDs still on a checkbox line, as phase 1),
+ * visiblePages (paths still on a "Recorded page:" line, as written) }; null when the block is missing, unreadable, or
+ * not a v 2 site block. A page section is known only by its "Recorded page:" line: page names are free text.
+ */
+export function parseSitePunchList(md) {
+  const lines = String(md ?? '').split('\n');
+  const meta = readBlock(lines);
+  if (!isObj(meta) || meta.v !== 2 || meta.kind !== 'site' || typeof meta.url !== 'string' || !meta.url) return null;
+  if (!isObj(meta.items) || !isObj(meta.site) || !Array.isArray(meta.pages)) return null;
+  const visiblePages = new Set();
+  for (const line of lines) {
+    const m = line.match(RECORDED_PAGE);
+    if (m) visiblePages.add(m[1]);
+  }
+  return { meta, visibleIds: visibleItemIds(lines), visiblePages };
+}
+
+/**
+ * The block's pages split into { live (still listed, in list order), dismissedPages (dismissed before, or whose
+ * "Recorded page:" line is gone) }.
+ */
+function pagesOf({ meta, visiblePages }) {
+  const before = new Set((Array.isArray(meta.dismissedPages) ? meta.dismissedPages : []).filter((p) => typeof p === 'string'));
+  const seen = new Set();
+  const live = [];
+  const dismissedPages = [...before];
+  for (const p of meta.pages) {
+    if (!isObj(p) || typeof p.path !== 'string' || seen.has(p.path) || before.has(p.path)) continue;
+    seen.add(p.path);
+    if (visiblePages.has(safeUrl(p.path))) live.push(p);
+    else dismissedPages.push(p.path);
+  }
+  return { live, dismissedPages };
+}
+
+/** The paths a recheck records: the list's pages not dismissed; with `only`, that one path (or an error). */
+export function pagesToCheck(list, { only } = {}) {
+  const paths = pagesOf(list).live.map((p) => p.path);
+  if (only == null) return { paths };
+  return paths.includes(only) ? { paths: [only] } : { paths: [], error: `no page ${only} in this list` };
+}
+
+/** Can't check for `reason`, keeping an earlier fix's date. */
+const cantCheck = (reason, prev) => {
+  const since = earlierFix(prev);
+  return { status: 'cantcheck', reason, ...(since ? { since } : {}) };
+};
+
+/**
+ * Merges a parsed site list with new readings, `results` ({ [path]: { reading } | { error } }), taken at `base`
+ * (scheme and host; default the list's). Page items go through phase 1's recheckList per page (url = base + path, IDs
+ * on the page's path); a page with an error (or a reading pageError rejects) marks its items can't check; a page not in
+ * `results`, or not `only`, keeps every stored status. Site-wide items keep one status per page: still when the page
+ * has the finding, else what phase 1 gives a missing item; never demoted to page items, and never added back to a page.
+ * A finding new on every checked page (at least two, without `only`) is one new site-wide item ({ page: SITE_SCOPE,
+ * item, pages }); others are new under their page ({ page, item }). Returns what sitePunchMarkdown takes: { set (its
+ * start URL and coverage), punch, statuses, siteStatuses, added, dismissed, dismissedPages, summary, exitCode }.
+ * exitCode 1 when any item, or any page of a site-wide item, is still there or unchecked, or anything is new; else 0.
+ */
+export function recheckSite(list, results = {}, { base, local = false, now = Date.now(), plugins = [], held = {}, only } = {}) {
+  const { meta, visibleIds } = list;
+  const today = localDate(now);
+  const listOrigin = originOf(meta.url);
+  const checkOrigin = originOf(base) || listOrigin;
+  const isLocal = isLocalRecheck(meta.url, `${checkOrigin}/`, local);
+  const { live, dismissedPages } = pagesOf(list);
+  const livePaths = live.map((p) => p.path);
+  const dismissed = new Map(dismissedList(meta.dismissed).map((d) => [d.id, d.title]));
+  const titleOf = (entry) => (typeof entry?.item?.title === 'string' ? entry.item.title : '');
+  const siteEntries = Object.entries(meta.site);
+  const siteKeys = new Set(siteEntries.filter(([, e]) => usableItem(e?.item)).map(([, e]) => keyOf(e.item)));
+
+  // What each page rechecked this run gave: { reading, counts (findings per key) } or { error }.
+  const checked = new Map();
+  for (const path of livePaths) {
+    const r = only == null || path === only ? results?.[path] : null;
+    if (!isObj(r)) continue;
+    const error = r.error ? String(r.error) : r.reading ? pageError(r.reading) : 'no reading';
+    if (error) { checked.set(path, { error }); continue; }
+    const counts = new Map();
+    for (const it of punchItems(r.reading, { plugins, path })) counts.set(keyOf(it), (counts.get(keyOf(it)) || 0) + 1);
+    checked.set(path, { reading: r.reading, counts });
+  }
+
+  const pages = [];
+  const statuses = {};
+  const addedOn = new Map();
+  for (const p of live) {
+    const entries = Object.fromEntries(Object.entries(meta.items).filter(([, e]) => e?.page === p.path));
+    const c = checked.get(p.path);
+    const items = [];
+    if (c?.reading) {
+      const view = {
+        meta: { v: 1, url: listOrigin + p.path, path: p.path, items: entries, dismissed: [...dismissed].map(([id, title]) => ({ id, title })) },
+        visibleIds,
+      };
+      const out = recheckList(view, c.reading, { url: checkOrigin + p.path, path: p.path, local, now, plugins, held });
+      for (const d of out.dismissed) if (!dismissed.has(d.id)) dismissed.set(d.id, d.title);
+      items.push(...out.items);
+      Object.assign(statuses, out.statuses);
+      addedOn.set(p.path, out.added.filter((i) => !siteKeys.has(keyOf(i)) && !dismissed.has(siteItemId(i))));
+    } else {
+      for (const [id, entry] of Object.entries(entries)) {
+        if (dismissed.has(id)) continue;
+        if (!visibleIds.has(id)) { dismissed.set(id, titleOf(entry)); continue; }
+        const ok = usableItem(entry?.item);
+        const prev = blockStatus(isObj(entry) ? entry : null);
+        items.push(ok ? { id, ...entry.item } : damagedItem(id, entry?.item));
+        statuses[id] = c ? cantCheck(ok ? c.error : 'list entry damaged', prev) : prev;
+      }
+    }
+    pages.push({
+      path: p.path, url: listOrigin + p.path, name: p.name, kind: p.kind, typeId: p.typeId,
+      stands: Array.isArray(p.stands) ? p.stands : [], items,
+    });
+  }
+
+  const site = [];
+  const siteStatuses = {};
+  for (const [id, entry] of siteEntries) {
+    if (dismissed.has(id)) continue;
+    if (!visibleIds.has(id)) { dismissed.set(id, titleOf(entry)); continue; }
+    const stored = isObj(entry?.pages) ? entry.pages : {};
+    const paths = livePaths.filter((p) => Object.hasOwn(stored, p));
+    if (!paths.length) continue; // every page it was on is dismissed
+    const ok = usableItem(entry?.item);
+    const item = ok ? { id, ...entry.item } : damagedItem(id, entry?.item);
+    const byPage = {};
+    for (const path of paths) {
+      const prev = blockStatus(stored[path]);
+      const c = checked.get(path);
+      if (!c) byPage[path] = prev;
+      else if (c.error || !ok) byPage[path] = cantCheck(c.error || 'list entry damaged', prev);
+      else byPage[path] = itemStatus(c.reading, item, { hit: c.counts.has(keyOf(item)), isLocal, held, fixedSince: earlierFix(prev), today });
+    }
+    site.push({ id, item, pages: paths });
+    siteStatuses[id] = byPage;
+  }
+
+  // New findings: one site-wide item when new, once, on every page read this run (two or more, all pages rechecked).
+  const added = [];
+  const read = livePaths.filter((p) => checked.get(p)?.reading);
+  if (only == null && read.length >= 2) {
+    for (const it of addedOn.get(read[0])) {
+      const k = keyOf(it);
+      if (!read.every((p) => checked.get(p).counts.get(k) === 1 && addedOn.get(p).some((x) => keyOf(x) === k))) continue;
+      added.push({ page: SITE_SCOPE, item: { ...it, id: siteItemId(it) }, pages: read });
+      for (const p of read) addedOn.set(p, addedOn.get(p).filter((x) => keyOf(x) !== k));
+    }
+  }
+  for (const p of livePaths) for (const item of addedOn.get(p) || []) added.push({ page: p, item });
+
+  // Each site-wide item counts once, under its overall status; an unchecked (open) entry counts as still there.
+  const all = [...Object.values(statuses), ...site.map((s) => siteStatus(siteStatuses[s.id], s.pages))]
+    .map((s) => (s.status === 'open' ? 'still' : s.status));
+  const count = (st) => all.filter((s) => s === st).length;
+  const cant = count('cantcheck');
+  const gone = dismissed.size + dismissedPages.length;
+  const summary = `${plural(all.length, 'item')} on ${plural(live.length, 'page')}: ${count('fixed')} fixed, ` +
+    `${count('still')} still there, ${count('deploy')} verify after deploy${cant ? `, ${cant} can't check` : ''}; ` +
+    `${added.length} new${gone ? `; ${gone} dismissed` : ''}${only != null ? ` · rechecked 1 of ${plural(live.length, 'page')}` : ''}`;
+  const unfinished = (s) => s.status === 'still' || s.status === 'open';
+  const exitCode = Object.values(statuses).some(unfinished) ||
+    Object.values(siteStatuses).some((byPage) => Object.values(byPage).some(unfinished)) || added.length ? 1 : 0;
+
+  const cov = isObj(meta.coverage) ? meta.coverage : {};
+  const notRecorded = (Array.isArray(meta.notRecorded) ? meta.notRecorded : [])
+    .filter((n) => isObj(n) && typeof n.path === 'string').map((n) => ({ path: n.path, name: n.name, reason: n.reason }));
+  return {
+    set: { site: { startUrl: meta.url, coverage: { read: cov.read, linked: cov.linked, further: cov.further } } },
+    punch: {
+      pages, site, recorded: live.length, notRecorded, capturedAt: meta.capturedAt,
+      settings: isObj(meta.settings) ? meta.settings : {}, ran: Array.isArray(meta.ran) ? meta.ran : [],
+    },
+    statuses, siteStatuses, added, dismissed: [...dismissed].map(([id, title]) => ({ id, title })), dismissedPages, summary, exitCode,
+  };
 }
