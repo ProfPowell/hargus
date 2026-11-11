@@ -328,7 +328,7 @@ test('coverageLine wording', () => {
   - Links use the theme's link colour and are clearly readable on the dark background (check the computed contrast ≥ 4.5:1 against the page background in both themes).
 - Behaviour of `types.js` (`types.html?reading=<id>`):
   - Load the reading; refuse record-mode readings with "Open a single-page reading to find page types".
-  - Get the start page's HTML with one `fetch(startUrl, { credentials: 'omit' })` (the reading does not store it in a form `pageSignals` can use reliably); if that fails, say so and stop.
+  - Get the start page's HTML from the reading's main document entry (`response.content.text`, base64-decoded when `content.encoding` says so) when it is there; otherwise one `fetch(startUrl, { credentials: 'omit' })`; if that fails too, show `blockedHtml` saying the starting page could not be read (Task 11 adds the tab offer to it).
   - Run `discover` with a Stop button and `discoveringHtml` progress; `fetchPage` as in Task 3's probe.
   - `grouping.shell` → `blockedHtml('HARgus could not tell page types apart on this site: its pages are built in the browser.')`; `discovery.blocked` → `blockedHtml('HARgus could not tell page types apart on this site: most pages answered with a sign-in page or a bot check.')`. Neither shows a picker.
   - Record: build `newSiteSet` (name = host without `www.`; settings from the reading's `log._harplus.capture`), `saveSet`, send `harplus:record-set`, then go to `library.html#sets`. A "set already recording" error shows as a toast and leaves the picker as it is.
@@ -490,3 +490,39 @@ test('coverageLine wording', () => {
 - [ ] **Step 3: Run** `node scripts/screens.mjs --types-only`, look at both screens (rows tall, columns apart, pills coloured with text, links readable on dark, the Suggest button absent in headless Chromium).
 - [ ] **Step 4: Run** `npm test` and the score check from Global Constraints — expected: all pass, "no differences".
 - [ ] **Step 5: Commit** — "Site type shake: e2e loop and screens".
+
+---
+
+### Task 11: Reading in tabs — the fallback
+
+Added 2026-11-10 after Task 3's probe: the user chose plain requests first with an offer to read pages in tabs when that fails. Spec section: "Reading in tabs — the fallback". Runs after Task 10.
+
+**Files:**
+- Create: `extension/browser/tab-reader.js`
+- Modify: `extension/core/discover.js`, `extension/ui/types.js`, `extension/ui/types-view.js`, `extension/ui/help.js`, `README.md`, `test/e2e/server.mjs`, `test/e2e/run.mjs`
+- Test: `test/discover.test.mjs`, `test/types-view.test.mjs`
+
+**Interfaces:**
+- Consumes: `discover`, `Discovery` (Task 3); `blockedHtml`, the picker flow (Task 5); `groupPages` (Task 2).
+- Produces:
+  - `discover` gains an option `startViaFetchPage: boolean` (default false): when true, `startHtml` is ignored and the start page is read through `fetchPage` first (counted against neither `linked` nor `read`); if it is unreadable, `discover` resolves with `pages: []`, `blocked: true` and that reason in `unreadable`.
+  - `shouldOfferTabs({ startFailed, discovery, grouping, via }) → boolean` in `discover.js` — true when `via === 'fetch'` and (`startFailed` or `discovery.blocked` or `grouping.shell`); always false when `via === 'tabs'`.
+  - `TAB_LOAD_MS = 20_000`, `TAB_SETTLE_MS = 1_000`
+  - `openTabReader() → Promise<{ fetchPage(url) → Promise<{ status, url, html }>, close() → Promise<void> }>` in `extension/browser/tab-reader.js` — one background tab (`chrome.tabs.create({ active: false, url: 'about:blank' })`), the debugger attached to it; `fetchPage` navigates, waits for the load event then `TAB_SETTLE_MS`, and returns the main document's final URL, its HTTP status and `document.documentElement.outerHTML`; a load that passes `TAB_LOAD_MS` rejects with `did not finish loading`; `close` detaches and removes the tab and is safe to call twice.
+  - `blockedHtml(reason, { offerTabs: boolean })` — with `offerTabs`, adds `<button id="read-in-tabs">Read these pages in tabs instead</button>` and the note `Slower. Each page opens fully in a background tab, as you, signed in if you are.`
+- Rules:
+  - No new manifest permissions: use `chrome.debugger` as `extension/browser/capture.js` does (read how it attaches, sends commands and listens for events; reuse its helpers where they are exported, do not copy its recording logic).
+  - The tab route reads **every** page in the tab, the starting page included (`startViaFetchPage: true`); a discovery never mixes the two sources.
+  - Same limits as the plain route: `MAX_PAGES`, one at a time, `GAP_MS` between pages, `SKIP`, stop on 429, Stop. The tab is closed in a `finally` whether discovery finishes, is stopped, fails, or the picker page is closed (`pagehide`).
+  - After a tab-route discovery, `shell` or `blocked` shows the plain message with `offerTabs: false`.
+  - The progress line says `Reading pages in a tab · 12 of 40` on this route.
+  - While a set is recording (`harplus:set-status` reports a running set) the tab button shows the toast "Wait for the recording to finish" and does nothing: one debugger user at a time.
+  - Help and README each gain one or two sentences: what the offer means, that it is slower, and that pages load as the user.
+- e2e: `server.mjs` gains `/guarded/` — the `/types/` pages again, but any request whose `sec-fetch-dest` header is not `document` gets a 403 — and `/app/`, a home page plus three pages whose `<main>` is empty until an inline script fills it (two sharing one layout, one different). The e2e block: a reading of `/guarded/`, Find page types → the blocked message with the tab button; click it → the picker appears with the article type; no tab is left open afterwards. Then `/app/` → "built in the browser" with the tab button; click → a picker with one type of two pages and one single.
+
+- [ ] **Step 1: Write failing unit tests**: `discover` with `startViaFetchPage` (start read through `fetchPage`; an unreadable start → `blocked` true, `pages` empty, no candidate requested); `shouldOfferTabs` for each of the three reasons and false for `via: 'tabs'`; `blockedHtml` with and without the offer (button id, the note's exact text).
+- [ ] **Step 2: Run** `node --test test/discover.test.mjs test/types-view.test.mjs` — expected: FAIL.
+- [ ] **Step 3: Implement** the core and view changes, `tab-reader.js`, and the wiring in `types.js`.
+- [ ] **Step 4: Add the two e2e sites and the e2e block; run** `npm run test:e2e` — expected: all blocks pass.
+- [ ] **Step 5: Run** `npm test` — expected: all pass.
+- [ ] **Step 6: Commit** — "Find page types: read pages in tabs when plain requests are refused or the site is built in the browser".

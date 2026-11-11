@@ -63,7 +63,7 @@ Runs inside the extension, in the user's own Chrome **(call — the spike met a 
 - **Candidates:** same-host `http(s)` links in the starting page's DOM, fragments and query strings dropped, non-HTML extensions skipped, de-duplicated. Use the links the reading already holds where it holds them.
 - **Reading a candidate:** one GET for the HTML, as the links plugin already does from the background. Not a recording: no scripts run, no subresources fetched.
 - **No cookies (call):** requests are sent without credentials, as the links plugin's are, and its skip list for sign-out and destructive-looking URLs applies. Discovery therefore sees the public site. Pages behind a login are out of scope for this project; a site that answers most candidates with a login page gets the "could not tell types apart" message below.
-- **Sites drawn by script (call):** when the fetched HTML of most candidates has almost no main content (near-empty skeletons, a few words), discovery stops and says so plainly: "HARgus could not tell page types apart on this site: its pages are built in the browser." It never offers one giant type. Reading such pages in a background tab is a later project.
+- **Sites drawn by script (call):** when the fetched HTML of most candidates has almost no main content (near-empty skeletons, a few words), discovery stops and says so plainly: "HARgus could not tell page types apart on this site: its pages are built in the browser." It never offers one giant type. It offers the tab route below.
 - **Limits (call):** at most 100 pages read; one request at a time; at least 500 ms between requests; stop on the first 429 from the host, as the links plugin does; a visible Stop. If more than 100 candidates exist, read navigation links first, then the rest in document order, and say how many were not read.
 - **robots.txt (call):** not consulted. Discovery is a person-initiated, capped, paced read of pages one click from a page they are looking at — what a browser's link prefetch does — not a crawl.
 - **Pages that fail** (non-200, non-HTML, an interstitial by `detectInterstitial`): listed as "could not read", never grouped.
@@ -91,6 +91,18 @@ Runs inside the extension, in the user's own Chrome **(call — the spike met a 
 ### Examples
 
 Each type records **one** example by default **(call)**: the page whose skeleton is most similar to the rest of its group (ties → shortest path, then alphabetical). The user may pick a different page or add a second.
+
+### Reading in tabs — the fallback (added 2026-11-10, the user's choice)
+
+During the build, a probe from the headless test browser was refused by kla.com before any linked page was read, so whether plain requests work on a protected site from the user's own Chrome stayed unknown. Offered three ways forward, the user chose **both**: plain requests first, and an offer to read the pages in tabs when that fails.
+
+- **When it is offered:** the starting page could not be read; or most candidates were unreadable (`blocked`); or the site's pages are built by script (`shell`). The message that would have ended discovery gains one button: **Read these pages in tabs instead**, with a plain note beside it: "Slower. Each page opens fully in a background tab, as you, signed in if you are." Never automatic.
+- **What it does:** opens one background tab and loads each page in it in turn — the starting page included — waits for the load to finish and settle, and reads the rendered page's HTML. The same grouping then runs on those pages. A discovery is read all one way: either every page by plain request or every page in the tab, never a mix, because raw and rendered HTML give different layout signatures.
+- **Limits:** the same 100-page cap, one page at a time, the same pause between pages, the same skip list for sign-out and destructive-looking links, stop on a 429, and Stop. A page that has not finished loading in 20 seconds is listed as could not read. The tab is closed when discovery ends or is stopped.
+- **Cookies:** this route is the one exception to "no cookies": a tab loads as the user. That is why it is opt-in each time and says so.
+- **No new permissions:** it uses the debugger access HARgus already has for recording.
+- If the tab route also finds mostly unreadable or empty pages, discovery ends with the plain message and no further offer.
+- **The starting page's HTML** for the plain-request route comes from the reading already recorded (its main document body) when the reading holds it, and is requested again only when it does not **(call)**.
 
 ## Offering the types (the picker)
 
