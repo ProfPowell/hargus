@@ -570,3 +570,292 @@ test('cli recheck, site list: a page that redirects to another path is not check
   writeFileSync(join(f.readings, `${encodeURIComponent('/a')}.har`), JSON.stringify(slash));
   assert.equal(siteRun(f).status, 0);
 });
+
+// ---- hargus record ----
+
+test('cli record: --help documents hargus record and all its flags', () => {
+  for (const args of [['--help'], ['record', '--help']]) {
+    const r = run(args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /hargus record <url> \[options\]/);
+    for (const flag of ['--out', '--report', '--md', '--device', '--throttle', '--runs', '--no-views', '--no-lookups', '--settings', '--profile', '--timeout', '--headed', '--quiet']) {
+      assert.match(r.stdout, new RegExp(flag.replace(/-/g, '\\-')), `${args.join(' ')} includes ${flag}`);
+    }
+  }
+});
+
+test('cli record: validates URL, flags, settings file, and exits 1 on invalid inputs', () => {
+  const dir = SCRATCH();
+  const badJson = join(dir, 'bad.json');
+  writeFileSync(badJson, '{not json');
+  const arrJson = join(dir, 'arr.json');
+  writeFileSync(arrJson, '[1, 2]');
+
+  const cases = [
+    [['record'], /missing <url>/],
+    [['record', 'example.com'], /invalid URL "example\.com": must be an http:\/\/ or https:\/\/ URL/],
+    [['record', 'ftp://example.com'], /invalid URL/],
+    [['record', 'file:///etc/passwd'], /invalid URL/],
+    [['record', 'javascript:alert(1)'], /invalid URL/],
+    [['record', ''], /missing <url>|invalid URL/],
+    [['record', 'https://example.com', '--device', 'watch'], /unknown device "watch" \(use desktop, mobile, tablet\)/],
+    [['record', 'https://example.com', '--device', ''], /unknown device ""/],
+    [['record', 'https://example.com', '--throttle', '2g'], /unknown throttle "2g" \(use none, slow-4g, 3g\)/],
+    [['record', 'https://example.com', '--runs', '2'], /invalid --runs "2" \(use 1, 3, 5\)/],
+    [['record', 'https://example.com', '--runs', '0'], /invalid --runs "0"/],
+    [['record', 'https://example.com', '--runs', '1.5'], /invalid --runs "1\.5"/],
+    [['record', 'https://example.com', '--runs', 'abc'], /invalid --runs "abc"/],
+    [['record', 'https://example.com', '--profile', 'nope'], /unknown profile "nope"/],
+    [['record', 'https://example.com', '--profile', ''], /unknown profile ""/],
+    [['record', 'https://example.com', '--timeout', '0'], /--timeout must be a positive number of seconds/],
+    [['record', 'https://example.com', '--timeout=-5'], /--timeout must be a positive number of seconds/],
+    [['record', 'https://example.com', '--timeout', 'abc'], /--timeout must be a positive number of seconds/],
+    [['record', 'https://example.com', '--timeout', 'Infinity'], /--timeout must be a positive number of seconds/],
+    [['record', 'https://example.com', '--timeout', '2147484'], /--timeout must be a positive number of seconds/],
+    [['record', 'https://example.com', '--timeout', ''], /--timeout must be a positive number of seconds/],
+    [['record', 'https://example.com', '--settings', join(dir, 'missing.json')], /--settings /],
+    [['record', 'https://example.com', '--settings', badJson], /--settings /],
+    [['record', 'https://example.com', '--settings', arrJson], /--settings .*expected a JSON object/],
+    [['record', 'https://example.com', '--settings', ''], /--settings /],
+    [['record', 'https://example.com', '-o', ''], /--out must be a file path/],
+    [['record', 'https://example.com', '--report', ''], /--report must be a file path/],
+    [['record', 'https://example.com', '--device'], /--device/],
+  ];
+  for (const [args, pattern] of cases) {
+    const r = run(args);
+    assert.equal(r.status, 1, `${args.join(' ')} expected exit 1, got ${r.status} (stderr: ${r.stderr})`);
+    assert.match(r.stderr, pattern, `${args.join(' ')} stderr`);
+  }
+});
+
+test('recorder: validateRecordUrl and defaultRecordOut derive clean, safe .plus.har names', async () => {
+  const { validateRecordUrl, defaultRecordOut } = await import('../cli/record.mjs');
+  assert.equal(validateRecordUrl('https://example.com'), 'https://example.com/');
+  assert.equal(validateRecordUrl('http://localhost:4321/pricing?a=1#top'), 'http://localhost:4321/pricing?a=1#top');
+  for (const bad of ['', 'example.com', 'ftp://example.com/', 'file:///tmp/a', 'data:text/html,hi', 'chrome://settings']) {
+    assert.throws(() => validateRecordUrl(bad), /invalid URL/);
+  }
+
+  assert.equal(defaultRecordOut('https://example.com'), 'example.com.plus.har');
+  assert.equal(defaultRecordOut('https://example.com/'), 'example.com.plus.har');
+  assert.equal(defaultRecordOut('https://example.com/pricing'), 'example.com-pricing.plus.har');
+  assert.equal(defaultRecordOut('https://www.example.com/docs/getting-started/'), 'www.example.com-docs-getting-started.plus.har');
+  assert.equal(defaultRecordOut('http://localhost:4321/'), 'localhost-4321.plus.har');
+  assert.equal(defaultRecordOut('http://localhost:4321/products/item-1?ref=nav#top'), 'localhost-4321-products-item-1.plus.har');
+  assert.equal(defaultRecordOut('https://example.com/hello%20world/caf%C3%A9'), 'example.com-hello-world-caf.plus.har');
+
+  const ipv6 = defaultRecordOut('http://[::1]:8080/shop');
+  assert.match(ipv6, /\.plus\.har$/);
+  assert.doesNotMatch(ipv6, /[/:\\[\]]/);
+
+  const traversal = defaultRecordOut('https://example.com/a/../../../etc/passwd');
+  assert.equal(traversal, 'example.com-etc-passwd.plus.har');
+  assert.doesNotMatch(traversal, /[/\\]|\.\./);
+
+  const longOut = defaultRecordOut(`https://example.com/${'segment/'.repeat(40)}`);
+  assert.match(longOut, /\.plus\.har$/);
+  assert.ok(longOut.length <= 109, `expected capped filename length, got ${longOut.length}`);
+  assert.doesNotMatch(longOut, /[-.]\.plus\.har$/);
+});
+
+test('recorder: parseRuns and recordTimeout validate and scale per timing run', async () => {
+  const { parseRuns, recordTimeout } = await import('../cli/record.mjs');
+  assert.equal(parseRuns('1'), 1);
+  assert.equal(parseRuns('3'), 3);
+  assert.equal(parseRuns(5), 5);
+  for (const bad of [0, 2, 4, 6, '1.5', '', 'abc', null, undefined]) {
+    assert.throws(() => parseRuns(bad), /invalid --runs/);
+  }
+  assert.equal(recordTimeout(undefined, 1), 300);
+  assert.equal(recordTimeout(undefined, 3), 900);
+  assert.equal(recordTimeout(undefined, 5), 1500);
+  assert.equal(recordTimeout('60', 1), 60);
+  assert.equal(recordTimeout('60', 3), 180);
+  assert.equal(recordTimeout('2147483', 5), 2147483, 'capped at Node 32-bit timer max');
+  for (const bad of ['0', '-10', 'abc', '', 'Infinity', '2147484']) {
+    assert.throws(() => recordTimeout(bad, 1), /--timeout must be a positive number/);
+  }
+});
+
+test('recorder: recordOptionsToSettings + recorderSettings map all CLI options, --settings and env keys', async () => {
+  const { recordOptionsToSettings, recorderSettings, NO_VIEWS } = await import('../cli/record.mjs');
+  const { DEFAULTS } = await import('../extension/browser/settings.js');
+
+  const extra = {
+    capture: { device: 'desktop', throttle: 'none', runs: 1, coverage: true, views: { desktop: true, customView: true } },
+    phases: { page: true, analyze: true, enrich: true },
+    plugins: { tech: { enabled: true, options: { keep: 1 } }, history: { enabled: true } },
+    keys: { pagespeed: 'from-file', ipinfo: '' },
+    lookups: { resolver: 'google' },
+    remotes: [{ id: 'r1', url: 'http://127.0.0.1:9/' }],
+    ui: { openWhenDone: true },
+    scoring: { profile: 'general', custom: { weights: { performance: 50 }, critical: [] } },
+  };
+  const env = { PAGESPEED_API_KEY: 'from-env', HARPLUS_IPINFO_TOKEN: 'env-ipinfo', ABUSEIPDB_KEY: 'env-abuse' };
+
+  const want = recordOptionsToSettings({
+    device: 'mobile',
+    throttle: 'slow-4g',
+    runs: '3',
+    'no-views': true,
+    'no-lookups': true,
+    profile: 'commerce',
+  }, extra, env);
+
+  const merged = recorderSettings(DEFAULTS, want);
+  assert.equal(merged.capture.device, 'mobile');
+  assert.equal(merged.capture.throttle, 'slow-4g');
+  assert.equal(merged.capture.runs, 3);
+  assert.equal(merged.capture.coverage, true, 'unrelated capture settings from --settings preserved');
+  for (const k of Object.keys(DEFAULTS.capture.views)) {
+    assert.equal(merged.capture.views[k], false, `--no-views disables ${k}`);
+  }
+  assert.equal(merged.capture.views.customView, false, '--no-views also disables extra views from --settings');
+  assert.deepEqual(Object.keys(NO_VIEWS).sort(), Object.keys(DEFAULTS.capture.views).sort());
+  assert.deepEqual(merged.phases, { page: true, analyze: true, enrich: false });
+  assert.deepEqual(merged.plugins.tech, { enabled: true, options: { keep: 1, fingerprintDb: false } });
+  assert.equal(merged.plugins.history.enabled, false, 'history is always off');
+  assert.equal(merged.ui.openWhenDone, false, 'openWhenDone is always off');
+  assert.equal(merged.keys.pagespeed, 'from-file', 'non-empty key in --settings wins over env');
+  assert.equal(merged.keys.ipinfo, 'env-ipinfo', 'empty key in --settings falls back to env');
+  assert.equal(merged.keys.abuseipdb, 'env-abuse', 'missing key in --settings populated from env');
+  assert.equal(merged.lookups.resolver, 'google');
+  assert.deepEqual(merged.remotes, [{ id: 'r1', url: 'http://127.0.0.1:9/' }]);
+  assert.equal(merged.scoring.profile, 'commerce');
+  assert.deepEqual(merged.scoring.custom, { weights: { performance: 50 }, critical: [] });
+
+  // Without CLI overrides, --settings values pass through untouched.
+  const passthrough = recorderSettings(DEFAULTS, recordOptionsToSettings({}, { capture: { device: 'tablet' }, phases: { enrich: false }, scoring: { profile: 'public' } }, {}));
+  assert.equal(passthrough.capture.device, 'tablet');
+  assert.equal(passthrough.capture.views.mobile, true);
+  assert.equal(passthrough.phases.enrich, false);
+  assert.equal(passthrough.scoring.profile, 'public');
+});
+
+test('cli record: records with options, writes HAR-PLUS/report/md, and always closes browser', async () => {
+  const { record } = await import('../cli/harplus.mjs');
+  const dir = SCRATCH();
+  const out = join(dir, 'captured.plus.har');
+  const report = join(dir, 'captured.html');
+  const settingsFile = writeJson(dir, 'settings.json', { lookups: { resolver: 'google' } });
+  const fixture = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+
+  const calls = { open: null, record: null, closed: 0 };
+  const open = async (arg) => {
+    calls.open = arg;
+    return {
+      record: async (url, opts) => { calls.record = { url, opts }; return structuredClone(fixture); },
+      close: async () => { calls.closed++; },
+    };
+  };
+
+  let outText = '';
+  let errText = '';
+  const stdout = { write: (s) => { outText += s; } };
+  const stderr = { write: (s) => { errText += s; } };
+
+  const res = await record('https://example.com/shop', {
+    out,
+    report,
+    md: true,
+    device: 'mobile',
+    throttle: '3g',
+    runs: '3',
+    'no-views': true,
+    'no-lookups': true,
+    settings: settingsFile,
+    profile: 'public',
+    timeout: '45',
+    headed: true,
+  }, { open, env: {}, stdout, stderr });
+
+  assert.equal(calls.open.headless, false, '--headed launches visible Chromium');
+  assert.equal(calls.open.settings.capture.device, 'mobile');
+  assert.equal(calls.open.settings.capture.throttle, '3g');
+  assert.equal(calls.open.settings.capture.runs, 3);
+  assert.equal(calls.open.settings.capture.views.desktop, false);
+  assert.equal(calls.open.settings.phases.enrich, false);
+  assert.equal(calls.open.settings.lookups.resolver, 'google');
+  assert.equal(calls.open.settings.scoring.profile, 'public');
+  assert.deepEqual(calls.record, { url: 'https://example.com/shop', opts: { timeoutSec: 135 } });
+  assert.equal(calls.closed, 1, 'browser closed after recording');
+  assert.equal(res.out, out);
+  assert.equal(res.timeoutSec, 135);
+
+  const written = JSON.parse(readFileSync(out, 'utf8'));
+  assert.ok(written.log._harplus, 'wrote valid HAR-PLUS');
+  assert.match(outText, /^# Terra Test Outfitters/, '--md wrote Markdown to stdout');
+  assert.match(errText, /recording https:\/\/example\.com\/shop/);
+  assert.match(errText, /wrote .*captured\.plus\.har/);
+  assert.match(errText, /wrote .*captured\.html/);
+  const html = readFileSync(report, 'utf8');
+  assert.match(html, /^<!doctype html>/);
+  assert.match(html, /Scored as Public sector \/ education/);
+});
+
+test('cli record: defaults to headless, --quiet silences stderr, and closes browser on failure/timeout', async () => {
+  const { record } = await import('../cli/harplus.mjs');
+  const dir = SCRATCH();
+  const fixture = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+
+  // Default headless + --quiet + --md
+  let seenHeadless;
+  let closed = 0;
+  let outText = '';
+  let errText = '';
+  const out = join(dir, 'quiet.plus.har');
+  await record('https://example.com/', { out, quiet: true, md: true }, {
+    open: async ({ headless }) => {
+      seenHeadless = headless;
+      return { record: async () => structuredClone(fixture), close: async () => { closed++; } };
+    },
+    env: {},
+    stdout: { write: (s) => { outText += s; } },
+    stderr: { write: (s) => { errText += s; } },
+  });
+  assert.equal(seenHeadless, true, 'headless by default');
+  assert.equal(closed, 1);
+  assert.equal(errText, '', '--quiet silences stderr');
+  assert.match(outText, /^# Terra Test Outfitters/, '--md still writes Markdown under --quiet');
+
+  // Timeout closes browser and formats timeout message
+  let closedOnTimeout = 0;
+  await assert.rejects(
+    () => record('https://example.com/', { out: join(dir, 't.plus.har'), timeout: '12', quiet: true }, {
+      open: async () => ({
+        record: async () => { throw new Error('timed out'); },
+        close: async () => { closedOnTimeout++; },
+      }),
+      env: {},
+      stderr: { write: () => {} },
+    }),
+    /recording https:\/\/example\.com\/ timed out after 12 s/,
+  );
+  assert.equal(closedOnTimeout, 1, 'browser closed on timeout');
+
+  // Empty/null reading closes browser and throws
+  let closedOnNull = 0;
+  await assert.rejects(
+    () => record('https://example.com/', { out: join(dir, 'n.plus.har'), quiet: true }, {
+      open: async () => ({
+        record: async () => null,
+        close: async () => { closedOnNull++; },
+      }),
+      env: {},
+      stderr: { write: () => {} },
+    }),
+    /recording https:\/\/example\.com\/ failed: no reading/,
+  );
+  assert.equal(closedOnNull, 1, 'browser closed on null reading');
+
+  // openRecorder failure (e.g. missing Playwright) propagates cleanly
+  await assert.rejects(
+    () => record('https://example.com/', { out: join(dir, 'e.plus.har'), quiet: true }, {
+      open: async () => { throw new Error('Recording needs Playwright: npm install'); },
+      env: {},
+      stderr: { write: () => {} },
+    }),
+    /Recording needs Playwright: npm install/,
+  );
+  assert.equal(existsSync(join(dir, 'e.plus.har')), false, 'no file written on failure');
+});

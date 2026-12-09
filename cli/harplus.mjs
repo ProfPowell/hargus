@@ -2,6 +2,7 @@
 // HARgus command line: upgrade any HAR file to HAR-PLUS with the same analyze/enrich plugins
 // the extension uses, and print readouts. No dependencies (Node 20+).
 
+import { realpathSync } from 'node:fs';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -15,17 +16,33 @@ import { getPlugins, PHASE_LABELS } from '../extension/plugins/index.js';
 import { PROFILES, AREAS, scoreReading, profileFromSettings } from '../extension/core/score.js';
 import { standaloneDocument } from '../extension/ui/report.js';
 import { whois } from './whois.mjs';
-import { openRecorder, nearestRuns, RUNS } from './record.mjs';
+import { openRecorder, nearestRuns, RUNS, validateRecordUrl, defaultRecordOut, recordTimeout, recordOptionsToSettings } from './record.mjs';
 
 const USAGE = `HARgus — take a reading of any web page (files are saved as HAR-PLUS)
 
 Usage:
+  hargus record <url> [options]         record a live page in Chromium, write a HAR-PLUS file
   hargus analyze <file.har> [options]   add analysis + lookups, write a HAR-PLUS file
   hargus summary <file.har> [--md] [--report <out.html>]   print the readout and findings
   hargus punchlist <file.har> [-o out.md]   write the reading's punch list (default <name>.punchlist.md)
   hargus recheck <list.md> [options]    record the page (or every page of a site list) again and mark each item
   hargus plugins                        list plugins
   (the older name "harplus" still works)
+
+Options for record:
+  -o, --out <file>        output path (default: derived from URL host/path + .plus.har)
+      --report <file>     also write a standalone HTML report
+      --md                print Markdown summary to stdout
+      --device <name>     emulate device: desktop | mobile | tablet
+      --throttle <name>   network/CPU throttling: none | slow-4g | 3g
+      --runs <1|3|5>      number of timing runs (default: 1)
+      --no-views          disable extra views for faster capture
+      --no-lookups        offline analysis only (skip the enrich phase)
+      --settings <file>   extension settings JSON (plugins, keys, lookups, remotes)
+      --profile <id>      scoring profile: general | content | commerce | webapp | public
+      --timeout <S>       seconds per timing run (default: 300)
+      --headed            launch visible Chromium instead of headless
+  -q, --quiet             no progress output or terminal readout
 
 Options for analyze:
   -o, --out <file>        output path (default: <name>.plus.har)
@@ -111,9 +128,9 @@ async function load(file) {
 
 const THEME = fileURLToPath(new URL('../extension/ui/theme.css', import.meta.url));
 
-async function writeReport(reading, plugins, file, settings = {}) {
+async function writeReport(reading, plugins, file, settings = {}, { quiet = false, stderr = process.stderr } = {}) {
   await writeFile(file, standaloneDocument(reading, plugins, { css: await readFile(THEME, 'utf8'), settings }));
-  process.stderr.write(`${C.dim('wrote')} ${file}\n`);
+  if (!quiet) stderr.write(`${C.dim('wrote')} ${file}\n`);
 }
 
 async function analyze(file, opts) {
@@ -185,14 +202,47 @@ function openSettings(settings, extra) {
 }
 
 /** One recording by an open recorder, as a reading; a failure is a plain Error with a readable message. */
-async function recordWith(recorder, url, timeoutSec) {
+async function recordWith(recorder, url, timeoutSec, fileName = 'recheck.har') {
   try {
     const reading = await recorder.record(url, { timeoutSec });
     if (!reading) throw new Error('no reading');
-    return ensureHarPlus(reading, { fileName: 'recheck.har' });
+    return ensureHarPlus(reading, { fileName });
   } catch (e) {
     throw new Error(e.message === 'timed out' ? `recording ${url} timed out after ${timeoutSec} s` : `recording ${url} failed: ${e.message}`);
   }
+}
+
+/** hargus record <url>: launch Chromium with the extension, record a reload reading, write HAR-PLUS and optional outputs. */
+export async function record(rawUrl, opts = {}, { open = openRecorder, env = process.env, stdout = process.stdout, stderr = process.stderr } = {}) {
+  const url = validateRecordUrl(rawUrl);
+  if (opts.profile !== undefined && !PROFILES[opts.profile]) {
+    throw new Error(`unknown profile "${opts.profile}" (use ${Object.keys(PROFILES).join(', ')})`);
+  }
+  if (opts.out !== undefined && !String(opts.out).trim()) throw new Error('--out must be a file path');
+  if (opts.report !== undefined && !String(opts.report).trim()) throw new Error('--report must be a file path');
+  const extra = await extraSettings(opts.settings);
+  const recSettings = recordOptionsToSettings(opts, extra, env);
+  const runs = RUNS.includes(Number(recSettings.capture?.runs)) ? Number(recSettings.capture.runs) : 1;
+  const timeoutSec = recordTimeout(opts.timeout, runs);
+  const out = opts.out || defaultRecordOut(url);
+
+  if (!opts.quiet) stderr.write(`${C.dim('recording')} ${url}\n`);
+  let recorder;
+  let reading;
+  try {
+    recorder = await open({ settings: recSettings, headless: !opts.headed });
+    reading = await recordWith(recorder, url, timeoutSec, basename(out));
+  } finally {
+    await recorder?.close();
+  }
+
+  await writeFile(out, JSON.stringify(reading, null, 1));
+  const scoring = { scoring: recSettings.scoring || { profile: 'general' } };
+  if (opts.md) stdout.write(toMarkdown(reading));
+  else if (!opts.quiet) printReadout(reading, scoring);
+  if (!opts.quiet) stderr.write(`${C.dim('wrote')} ${out}\n`);
+  if (opts.report) await writeReport(reading, getPlugins(recSettings), opts.report, scoring, { quiet: !!opts.quiet, stderr });
+  return { reading, out, settings: recSettings, timeoutSec };
 }
 
 /** The new reading: a saved one (--reading), else a headless recording of `url` with the list's capture settings. */
@@ -224,10 +274,10 @@ async function writeAtomic(file, text) {
 
 /** The --settings file: a JSON object shaped like the extension's settings, or {} without the option. */
 async function extraSettings(file) {
-  if (!file) return {};
+  if (file === undefined) return {};
   let value;
-  try { value = JSON.parse(await readFile(file, 'utf8')); } catch (e) { throw failure(`--settings ${file}: ${e.message}`); }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw failure(`--settings ${file}: expected a JSON object`);
+  try { value = JSON.parse(await readFile(file, 'utf8')); } catch (e) { throw new Error(`--settings ${file}: ${e.message}`); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`--settings ${file}: expected a JSON object`);
   return value;
 }
 
@@ -367,6 +417,11 @@ const OPTIONS = {
   out: { type: 'string', short: 'o' },
   'no-lookups': { type: 'boolean' },
   'no-link-check': { type: 'boolean' },
+  'no-views': { type: 'boolean' },
+  device: { type: 'string' },
+  throttle: { type: 'string' },
+  runs: { type: 'string' },
+  headed: { type: 'boolean' },
   only: { type: 'string' },
   enable: { type: 'string' },
   skip: { type: 'string' },
@@ -401,7 +456,7 @@ function commandOf(argv) {
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: OPTIONS });
-  if (values.profile && !PROFILES[values.profile]) throw new Error(`unknown profile "${values.profile}" (use ${Object.keys(PROFILES).join(', ')})`);
+  if (values.profile !== undefined && !PROFILES[values.profile]) throw new Error(`unknown profile "${values.profile}" (use ${Object.keys(PROFILES).join(', ')})`);
   const scoring = { scoring: { profile: values.profile || 'general' } };
   const [cmd, file] = positionals;
   if (values.help || !cmd) { console.log(USAGE); return; }
@@ -415,6 +470,10 @@ async function main() {
     }
     console.log();
     return;
+  }
+  if (cmd === 'record') {
+    if (!file) throw new Error(`missing <url>\n\n${USAGE}`);
+    return record(file, values);
   }
   if (cmd === 'recheck') {
     if (!file) throw failure(`missing <list.md>\n\n${USAGE}`);
@@ -433,9 +492,17 @@ async function main() {
   throw new Error(`unknown command "${cmd}"\n\n${USAGE}`);
 }
 
-// Any failure of recheck (bad options included) exits 2: its exit 1 means "items still there".
-const command = commandOf(process.argv.slice(2));
-main().catch((e) => {
-  console.error(C.red(`harplus: ${e.message}`));
-  process.exit(e.exitCode ?? (command === 'recheck' ? 2 : 1));
-});
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+}
+
+if (isMain()) {
+  // Any failure of recheck (bad options included) exits 2: its exit 1 means "items still there".
+  const command = commandOf(process.argv.slice(2));
+  main().catch((e) => {
+    console.error(C.red(`harplus: ${e.message}`));
+    process.exit(e.exitCode ?? (command === 'recheck' ? 2 : 1));
+  });
+}
