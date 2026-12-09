@@ -1,7 +1,7 @@
 // Link check: requests every link on the page, on this site and elsewhere (HEAD, then GET if HEAD fails; no cookies;
 // private-network links skipped unless the page is on one), and the page's Open Graph image.
 
-import { siteOf } from '../core/har-util.js';
+import { siteOf, isIP, isPrivateIP } from '../core/har-util.js';
 import { groupBroken, groupFinding } from '../core/broken.js';
 
 export const SKIP = /log-?out|sign-?out|logoff|delete|remove|unsubscribe/i;
@@ -10,6 +10,8 @@ const DEFAULT_MAX = 2500; // links checked unless the user raises (or removes, w
 const CONCURRENCY = 12;
 const PER_HOST = 4;
 const TIMEOUT_MS = 10_000;
+const MAX_REDIRECTS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const RATE_LIMITED = 'rate limited (429)';
 const BUDGET_MS = 150_000; // stop starting new requests well inside the plugin's 180 s timeoutMs
 const MAX_OG_BYTES = 10 * 1024 * 1024;
@@ -19,47 +21,83 @@ const cancel = (res) => res?.body?.cancel?.().catch(() => {});
 
 const ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
 
-/** True for a URL hostname on the local machine or a private network: loopback, RFC 1918, link-local, .local, .internal. */
+/** True for a URL hostname on the local machine or a private network: loopback, RFC 1918, 0.0.0.0/8, CGNAT, link-local, ULA, IPv4-mapped IPv6, localhost, .local, .internal. */
 export function isPrivateHost(hostname = '') {
   const h = String(hostname).toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  const v4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  if (!h) return false;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h.includes(':')) {
+    const ip = h.split('%')[0];
+    return isPrivateIP(ip) || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith('::ffff:') || /^(0+:){5}ffff:/.test(ip) || /^(0+:){7}0*[01]$/.test(ip);
   }
-  if (h.includes(':')) return h === '::1' || /^fe[89ab][0-9a-f]:/.test(h);
+  if (isIP(h)) return isPrivateIP(h);
   return false;
 }
 
-async function request(ctx, url, method) {
-  const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(TIMEOUT_MS)].filter(Boolean));
-  return ctx.fetch(url, { method, credentials: 'omit', redirect: 'follow', signal, headers: { Accept: ACCEPT } });
+function blockedError(message) {
+  return Object.assign(new Error(message), { noRetry: true });
 }
 
-async function check(ctx, url) {
+async function request(ctx, url, method, { blockPrivate = false } = {}) {
+  let currentUrl = url;
+  let hops = 0;
+  const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(TIMEOUT_MS)].filter(Boolean));
+  for (;;) {
+    const res = await ctx.fetch(currentUrl, { method, credentials: 'omit', redirect: 'manual', signal, headers: { Accept: ACCEPT } });
+    if (REDIRECT_STATUSES.has(res.status)) {
+      const location = res.headers?.get?.('location');
+      if (location) {
+        cancel(res);
+        if (hops >= MAX_REDIRECTS) throw blockedError('too many redirects');
+        let next;
+        try { next = new URL(location, currentUrl); } catch { throw blockedError('invalid redirect URL'); }
+        if (!/^https?:$/i.test(next.protocol)) throw blockedError('redirect to non-http(s) URL');
+        if (blockPrivate && isPrivateHost(next.hostname)) throw blockedError('redirect to private network');
+        currentUrl = next.href;
+        hops++;
+        continue;
+      }
+    }
+    const finalUrl = res.url || currentUrl;
+    const redirected = hops > 0 || !!res.redirected;
+    if (blockPrivate && redirected && finalUrl !== url) {
+      let parsed;
+      try { parsed = new URL(finalUrl); } catch { parsed = null; }
+      if (!parsed || !/^https?:$/i.test(parsed.protocol) || isPrivateHost(parsed.hostname)) {
+        cancel(res);
+        throw blockedError('redirect to private network');
+      }
+    }
+    return { res, finalUrl, redirected };
+  }
+}
+
+async function check(ctx, url, { blockPrivate = false } = {}) {
   const t0 = Date.now();
-  let res;
+  let got;
   let method = 'HEAD';
   try {
-    res = await request(ctx, url, 'HEAD');
+    got = await request(ctx, url, 'HEAD', { blockPrivate });
     // Many servers answer HEAD differently from a browser's GET (GitHub 400, some CDNs 503): let GET decide.
     // A 429 is the host asking us to slow down: never answer it with another request.
-    if (res.status >= 400 && res.status !== 429) res = null;
+    if (got.res.status >= 400 && got.res.status !== 429) {
+      cancel(got.res);
+      got = null;
+    }
   } catch (e) {
-    // a timed-out or aborted HEAD is not retried; other network errors fall back to GET
-    if (e?.name === 'TimeoutError' || e?.name === 'AbortError') {
+    // a timed-out, aborted, or blocked HEAD is not retried; other network errors fall back to GET
+    if (e?.name === 'TimeoutError' || e?.name === 'AbortError' || e?.noRetry) {
       return { url, status: 0, finalUrl: url, redirected: false, ms: Date.now() - t0, method, error: String(e?.message || e) };
     }
-    res = null;
+    got = null;
   }
   try {
-    if (!res) {
+    if (!got) {
       method = 'GET';
-      res = await request(ctx, url, 'GET');
-      cancel(res);
+      got = await request(ctx, url, 'GET', { blockPrivate });
+      cancel(got.res);
     }
-    return { url, status: res.status, finalUrl: res.url || url, redirected: !!res.redirected, ms: Date.now() - t0, method };
+    return { url, status: got.res.status, finalUrl: got.finalUrl, redirected: got.redirected, ms: Date.now() - t0, method };
   } catch (e) {
     return { url, status: 0, finalUrl: url, redirected: false, ms: Date.now() - t0, method, error: String(e?.message || e) };
   }
@@ -98,10 +136,11 @@ async function thumbnail(bmp) {
   return toDataUrl(new Uint8Array(await t.arrayBuffer()), t.type || 'image/webp');
 }
 
-async function ogImage(ctx, url) {
+async function ogImage(ctx, url, { blockPrivate = false } = {}) {
   try {
-    const res = await request(ctx, url, 'GET');
+    const { res } = await request(ctx, url, 'GET', { blockPrivate });
     if (!res.ok) { cancel(res); return { url, status: res.status }; }
+    /** @type {any} */
     const out = { url, status: res.status };
     const declared = Number(res.headers?.get('content-length')) || 0;
     if (declared > MAX_OG_BYTES) { cancel(res); return { ...out, bytes: declared, tooLarge: true }; }
@@ -145,6 +184,7 @@ async function run(reading, ctx) {
   // max applies first; Content's own cap is the cause only when it truncated the lists (totals exceed the list length).
   const byMax = cap < all.length;
   const limit = byMax ? cap : CONTENT_LIMIT;
+  /** @type {any[]} */
   const checked = [];
   const todo = [];
   // Private-network links are not contacted from a public page; a page that is itself on one gets them checked.
@@ -202,7 +242,7 @@ async function run(reading, ctx) {
         const { url, host } = next;
         busy.set(host, (busy.get(host) || 0) + 1);
         try {
-          const result = await check(ctx, url);
+          const result = await check(ctx, url, { blockPrivate: !pageIsPrivate });
           checked.push(result);
           if (result.status === 429) backOff(host);
         } finally { busy.set(host, busy.get(host) - 1); wakeAll(); }
@@ -278,12 +318,18 @@ async function run(reading, ctx) {
   if (failed.length) add('links-failed', 'info', `${failed.length} links timed out or failed to load`, failed.slice(0, 10).map((x) => x.url).join(', '), undefined, failed.map((x) => ({ url: x.url, status: 'ERR' })));
 
   const rawOg = ctx.results?.meta?.data?.og?.['og:image'];
-  let ogUrl = null;
-  try { ogUrl = rawOg ? new URL(rawOg, ctx.target?.finalUrl || ctx.target?.url || undefined).href : null; } catch { ogUrl = null; } // og:image may be relative
-  const httpOg = ogUrl && /^https?:$/.test(new URL(ogUrl).protocol);
-  const og = !ogUrl ? null : httpOg ? await ogImage(ctx, ogUrl) : { url: ogUrl, status: 0, error: 'not http(s)' };
-  const ogPlace = og ? [{ url: ogUrl, ...(httpOg ? { status: og.status || 'ERR' } : {}) }] : [];
-  if (og && httpOg && !(og.status >= 200 && og.status < 400)) add('og-image-broken', 'medium', 'Open Graph image does not load', ogUrl, undefined, ogPlace);
+  let ogParsed = null;
+  try { ogParsed = rawOg ? new URL(rawOg, ctx.target?.finalUrl || ctx.target?.url || undefined) : null; } catch { ogParsed = null; } // og:image may be relative
+  const ogUrl = ogParsed?.href || null;
+  const httpOg = !!ogParsed && /^https?:$/.test(ogParsed.protocol);
+  const privateOg = httpOg && !pageIsPrivate && isPrivateHost(ogParsed.hostname);
+  /** @type {any} */
+  const og = !ogUrl ? null
+    : !httpOg ? { url: ogUrl, status: 0, error: 'not http(s)' }
+    : privateOg ? { url: ogUrl, status: 0, skipped: 'private network' }
+    : await ogImage(ctx, ogUrl, { blockPrivate: !pageIsPrivate });
+  const ogPlace = og ? [{ url: ogUrl, ...(httpOg && !privateOg ? { status: og.status || 'ERR' } : {}) }] : [];
+  if (og && httpOg && !privateOg && !(og.status >= 200 && og.status < 400)) add('og-image-broken', 'medium', 'Open Graph image does not load', ogUrl, undefined, ogPlace);
   else if (og?.width && (og.width < 1200 || og.height < 630)) add('og-image-small', 'low', `Open Graph image is ${og.width}×${og.height} (1200×630 recommended)`, ogUrl, undefined, ogPlace);
   if (og?.bytes > MAX_SHARE_BYTES) add('share-image-heavy', 'low', `Share image is ${(og.bytes / 1_048_576).toFixed(1)} MB (X limits images to 5 MB)`, ogUrl, 'seo', ogPlace);
 
@@ -348,7 +394,7 @@ function render(r, h) {
     status: x.skipped ? `skipped: ${x.skipped}` : x.status || x.error || 'failed',
     method: x.method || '', url: h.link(x.url), final: x.redirected ? h.link(x.finalUrl) : '', ms: x.ms != null ? h.ms(x.ms) : '',
   })), [{ key: 'status', label: 'Status' }, { key: 'method', label: 'Method' }, { key: 'url', label: 'URL' }, { key: 'final', label: 'Final URL' }, { key: 'ms', label: 'Time' }])}
-  ${r.data.ogImage ? h.sub('Open Graph image', h.kv([['URL', h.link(r.data.ogImage.url)], ['Status', r.data.ogImage.status || r.data.ogImage.error], ['Size', [r.data.ogImage.width ? `${r.data.ogImage.width}×${r.data.ogImage.height}` : 'not measured', r.data.ogImage.bytes != null ? `${(r.data.ogImage.bytes / 1048576).toFixed(2)} MB` : ''].filter(Boolean).join(' · ')]])) : ''}`;
+  ${r.data.ogImage ? h.sub('Open Graph image', h.kv([['URL', h.link(r.data.ogImage.url)], ['Status', r.data.ogImage.skipped ? `skipped: ${r.data.ogImage.skipped}` : r.data.ogImage.status || r.data.ogImage.error], ['Size', [r.data.ogImage.width ? `${r.data.ogImage.width}×${r.data.ogImage.height}` : 'not measured', r.data.ogImage.bytes != null ? `${(r.data.ogImage.bytes / 1048576).toFixed(2)} MB` : ''].filter(Boolean).join(' · ')]])) : ''}`;
 }
 
 export default {

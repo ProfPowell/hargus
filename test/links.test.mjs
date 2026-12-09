@@ -822,3 +822,154 @@ test('render: past 8 broken items the rest fold under "N more"; the summary show
   const others = String(plugin.render({ data: { ...data, broken: { page: [], internal: [], external: [], others: Array.from({ length: 9 }, (_, i) => item(i)) } } }, h));
   assert.match(others, /<details class="broken-others"><summary>Not counted: 9 broken requests made by other sites’ code<\/summary>[\s\S]*<summary>1 more<\/summary>/);
 });
+
+test('isPrivateHost: unified with isPrivateIP (0.0.0.0/8, CGNAT, IPv6 ULA, ::, ::ffff:*, *.localhost)', () => {
+  const host = (u) => new URL(u).hostname;
+  for (const u of [
+    'http://0.0.0.0/', 'http://0.1.2.3/',
+    'http://100.64.0.1/', 'http://100.127.255.254/',
+    'http://[fc00::1]/', 'http://[fd12:3456::1]/',
+    'http://[::]/',
+    'http://[::ffff:127.0.0.1]/', 'http://[::ffff:169.254.169.254]/', 'http://[::ffff:10.0.0.1]/',
+    'http://foo.localhost/', 'http://a.b.localhost:3000/',
+  ]) {
+    assert.equal(isPrivateHost(host(u)), true, u);
+  }
+  for (const raw of ['localhost.', 'sub.localhost.', '::ffff:127.0.0.1', '::ffff:7f00:1', '0:0:0:0:0:ffff:127.0.0.1', '0:0:0:0:0:0:0:1', '0:0:0:0:0:0:0:0', 'fe80::1%eth0']) {
+    assert.equal(isPrivateHost(raw), true, raw);
+  }
+  for (const u of [
+    'http://100.63.255.255/', 'http://100.128.0.0/',
+    'https://localhost.example/', 'https://10.example.com/', 'https://127.example.org/',
+  ]) {
+    assert.equal(isPrivateHost(host(u)), false, u);
+  }
+});
+
+test('og:image: skipped on a public page when targeting a private host; allowed on a private page', async () => {
+  const { h } = await import('../extension/ui/render.js');
+  for (const og of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1/og.png', 'http://sub.localhost/og.png', 'http://[fc00::1]/og.png', 'http://100.64.0.1/og.png']) {
+    const calls = [];
+    const r = await plugin.run({}, ctx({ calls, og }));
+    assert.deepEqual(calls, [], `must not fetch ${og}`);
+    assert.equal(r.data.ogImage.skipped, 'private network');
+    assert.equal(r.data.ogImage.status, 0);
+    assert.ok(!titles(r).includes('Open Graph image does not load'), og);
+    assert.match(String(plugin.render({ data: r.data }, h)), /skipped: private network/);
+  }
+  const privCalls = [];
+  const privCtx = ctx({ calls: privCalls, og: 'http://127.0.0.1:8080/og.png', routes: { 'http://127.0.0.1:8080/og.png': { status: 200, body: 'xx' } } });
+  privCtx.target = { finalUrl: 'http://localhost:3000/' };
+  const privOut = await plugin.run({}, privCtx);
+  assert.deepEqual(privCalls, ['GET http://127.0.0.1:8080/og.png']);
+  assert.equal(privOut.data.ogImage.status, 200);
+});
+
+function manualStub(routes, calls = []) {
+  return async (url, init = {}) => {
+    assert.equal(init.redirect, 'manual', 'links plugin must use redirect: manual');
+    calls.push(`${init.method || 'GET'} ${url}`);
+    const r = routes[url];
+    if (!r || r.throws) throw new TypeError('network');
+    const status = init.method === 'HEAD' && r.headStatus ? r.headStatus : r.status;
+    return new Response(init.method === 'HEAD' ? null : (r.body ?? ''), { status, headers: r.headers });
+  };
+}
+
+test('manual redirects: public chains follow up to 10 hops and preserve finalUrl and redirected', async () => {
+  const calls = [];
+  const c = ctx({ internal: ['https://s.test/start', 'https://s.test/downgrade'], og: 'https://s.test/og-old' });
+  c.fetch = manualStub({
+    'https://s.test/start': { status: 301, headers: { location: '/mid' } },
+    'https://s.test/mid': { status: 302, headers: { location: 'https://s.test/end' } },
+    'https://s.test/end': { status: 200 },
+    'https://s.test/downgrade': { status: 302, headers: { location: 'http://s.test/plain' } },
+    'http://s.test/plain': { status: 200 },
+    'https://s.test/og-old': { status: 301, headers: { location: 'https://cdn.example/og.png' } },
+    'https://cdn.example/og.png': { status: 200, body: 'abcd' },
+  }, calls);
+  const out = await plugin.run({}, c);
+  const start = out.data.checked.find((x) => x.url === 'https://s.test/start');
+  assert.equal(start.status, 200);
+  assert.equal(start.finalUrl, 'https://s.test/end');
+  assert.equal(start.redirected, true);
+  assert.equal(out.data.ogImage.status, 200);
+  assert.equal(out.data.ogImage.bytes, 4);
+  assert.ok(titles(out).includes('1 links redirect — update them to their final URL'));
+  assert.ok(titles(out).includes('Link redirects to insecure HTTP'));
+  assert.deepEqual([...calls].sort(), [
+    'GET https://cdn.example/og.png', 'GET https://s.test/og-old',
+    'HEAD http://s.test/plain', 'HEAD https://s.test/downgrade',
+    'HEAD https://s.test/end', 'HEAD https://s.test/mid', 'HEAD https://s.test/start',
+  ]);
+});
+
+test('manual redirects: public page blocks link and og:image redirects into private hosts and non-http(s)', async () => {
+  const calls = [];
+  const c = ctx({
+    internal: ['https://s.test/to-meta', 'https://s.test/multi-hop', 'https://s.test/to-mapped', 'https://s.test/to-file'],
+    og: 'https://s.test/og-redir',
+  });
+  c.fetch = manualStub({
+    'https://s.test/to-meta': { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } },
+    'https://s.test/multi-hop': { status: 301, headers: { location: 'https://s.test/hop2' } },
+    'https://s.test/hop2': { status: 302, headers: { location: 'http://foo.localhost/secret' } },
+    'https://s.test/to-mapped': { status: 307, headers: { location: '//[::ffff:127.0.0.1]/admin' } },
+    'https://s.test/to-file': { status: 302, headers: { location: 'file:///etc/passwd' } },
+    'https://s.test/og-redir': { status: 302, headers: { location: 'http://127.0.0.1/secret.png' } },
+  }, calls);
+  const out = await plugin.run({}, c);
+  assert.ok(!calls.some((x) => /169\.254|localhost|127\.0\.0\.1|ffff|file:/.test(x)), `must never contact private target: ${calls.join(', ')}`);
+  assert.ok(!calls.some((x) => x.startsWith('GET https://s.test/to-')), 'blocked HEAD redirect must not retry with GET');
+  for (const u of ['https://s.test/to-meta', 'https://s.test/multi-hop', 'https://s.test/to-mapped']) {
+    const row = out.data.checked.find((x) => x.url === u);
+    assert.equal(row.status, 0, u);
+    assert.equal(row.error, 'redirect to private network', u);
+  }
+  const fileRow = out.data.checked.find((x) => x.url === 'https://s.test/to-file');
+  assert.equal(fileRow.status, 0);
+  assert.equal(fileRow.error, 'redirect to non-http(s) URL');
+  assert.equal(out.data.ogImage.status, 0);
+  assert.equal(out.data.ogImage.error, 'redirect to private network');
+  assert.ok(titles(out).includes('Open Graph image does not load'));
+});
+
+test('manual redirects: redirect hop limit stops loops at 10 hops without GET retry', async () => {
+  const calls = [];
+  const routes = {};
+  for (let i = 0; i <= 12; i++) routes[`https://s.test/h${i}`] = { status: 302, headers: { location: `https://s.test/h${i + 1}` } };
+  const c = ctx({ internal: ['https://s.test/h0'] });
+  c.fetch = manualStub(routes, calls);
+  const out = await plugin.run({}, c);
+  assert.equal(calls.length, 11, 'initial request + 10 followed hops');
+  assert.ok(calls.every((x) => x.startsWith('HEAD ')), 'no GET retry on too many redirects');
+  assert.equal(out.data.checked[0].status, 0);
+  assert.equal(out.data.checked[0].error, 'too many redirects');
+});
+
+test('manual redirects: private page allows redirects to private hosts for links and og:image', async () => {
+  const calls = [];
+  const c = ctx({ internal: ['http://localhost:3000/go'], og: 'http://localhost:3000/og' });
+  c.target = { finalUrl: 'http://localhost:3000/' };
+  c.fetch = manualStub({
+    'http://localhost:3000/go': { status: 302, headers: { location: 'http://127.0.0.1:8080/dest' } },
+    'http://127.0.0.1:8080/dest': { status: 200 },
+    'http://localhost:3000/og': { status: 302, headers: { location: 'http://127.0.0.1:8080/og.png' } },
+    'http://127.0.0.1:8080/og.png': { status: 200, body: 'xx' },
+  }, calls);
+  const out = await plugin.run({}, c);
+  assert.equal(out.data.checked[0].status, 200);
+  assert.equal(out.data.checked[0].finalUrl, 'http://127.0.0.1:8080/dest');
+  assert.equal(out.data.checked[0].redirected, true);
+  assert.equal(out.data.ogImage.status, 200);
+});
+
+test('redirects: defense in depth rejects private finalUrl if fetch followed redirects anyway', async () => {
+  const c = ctx({
+    internal: ['https://s.test/auto-priv'],
+    routes: { 'https://s.test/auto-priv': { status: 200, finalUrl: 'http://169.254.169.254/latest/meta-data/' } },
+  });
+  const out = await plugin.run({}, c);
+  assert.equal(out.data.checked[0].status, 0);
+  assert.equal(out.data.checked[0].error, 'redirect to private network');
+});
