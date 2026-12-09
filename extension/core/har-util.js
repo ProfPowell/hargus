@@ -1,6 +1,8 @@
 // Environment-neutral helpers for HAR / HAR-PLUS data.
 // Used by the extension, the viewer, plugins and the Node CLI — no browser or chrome.* APIs here.
 
+import { registrableDomain, publicSuffix, parseDomain } from './psl.js';
+
 export const SEVERITIES = ['high', 'medium', 'low', 'info'];
 export const SEVERITY_RANK = { high: 0, medium: 1, low: 2, info: 3 };
 export const CATEGORIES = [
@@ -9,54 +11,6 @@ export const CATEGORIES = [
 ];
 
 /* ------------------------------------------------------------------ hosts */
-
-// Second-level public suffixes under ccTLDs. Not the full Public Suffix List,
-// but covers the registries people actually run into. Swap in the PSL if you need precision.
-const CC_SLDS = {
-  uk: 'co org me ltd plc net ac gov nhs sch police',
-  au: 'com net org edu gov asn id',
-  nz: 'co org net ac govt geek school',
-  jp: 'co ne or ac go ad ed gr lg',
-  kr: 'co or ne ac go re',
-  cn: 'com net org gov edu ac',
-  hk: 'com org net edu gov',
-  tw: 'com org net edu gov',
-  sg: 'com org net edu gov',
-  my: 'com org net edu gov',
-  in: 'co net org firm gen ind ac edu res gov',
-  br: 'com net org gov edu art blog app',
-  mx: 'com org gob edu net',
-  ar: 'com org gob net edu',
-  co: 'com org net edu gov',
-  za: 'co org net gov ac web',
-  tr: 'com org net gov edu gen biz info',
-  il: 'co org net ac gov',
-  ua: 'com org net gov',
-  pl: 'com net org gov edu',
-  es: 'com org nom gob edu',
-  pe: 'com org net gob edu',
-  ph: 'com org net gov edu',
-  id: 'co or ac go web net my sch',
-  th: 'co or ac go in net',
-  vn: 'com net org gov edu',
-  pk: 'com net org gov edu',
-  ng: 'com org gov edu net',
-  ke: 'co or go ac ne',
-  eg: 'com org gov edu net',
-  sa: 'com net org gov edu',
-  ae: 'co net org gov ac',
-  qa: 'com net org gov edu',
-};
-const ICANN_MULTI = new Set(
-  Object.entries(CC_SLDS).flatMap(([cc, slds]) => slds.split(' ').map((s) => `${s}.${cc}`)),
-);
-
-// Platform ("private") suffixes: each subdomain is a different site/owner.
-const PRIVATE_SUFFIXES = new Set(`github.io gitlab.io pages.dev workers.dev vercel.app netlify.app
-  herokuapp.com web.app firebaseapp.com appspot.com azurewebsites.net azureedge.net cloudfront.net
-  blogspot.com myshopify.com wordpress.com wpengine.com wixsite.com squarespace.com webflow.io
-  framer.website fly.dev onrender.com glitch.me replit.app s3.amazonaws.com amazonaws.com
-  elasticbeanstalk.com ngrok.io ngrok-free.app trycloudflare.com translate.goog`.split(/\s+/));
 
 export function isIP(host = '') {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':');
@@ -73,22 +27,11 @@ export function isPrivateIP(ip = '') {
 }
 
 /**
- * The registrable domain ("eTLD+1") of a host.
- * includePrivate: treat platform suffixes (github.io, vercel.app…) as public — right for
- * first/third-party decisions, wrong for WHOIS (which needs the ICANN-level domain).
+ * The registrable domain ("eTLD+1") of a host, backed by the bundled Public Suffix List.
+ * includePrivate: treat Private PSL suffixes (github.io, vercel.app…) as public — right for
+ * first/third-party decisions, wrong for WHOIS/DNS apex (which needs the ICANN-level domain).
  */
-export function registrableDomain(host = '', { includePrivate = false } = {}) {
-  host = host.toLowerCase().replace(/\.$/, '');
-  if (!host || isIP(host) || !host.includes('.')) return host;
-  const labels = host.split('.');
-  let suffixLen = 1;
-  for (let n = Math.min(3, labels.length - 1); n >= 2; n--) {
-    const s = labels.slice(-n).join('.');
-    if (ICANN_MULTI.has(s) || (includePrivate && PRIVATE_SUFFIXES.has(s))) { suffixLen = n; break; }
-  }
-  if (labels.length <= suffixLen) return host;
-  return labels.slice(-(suffixLen + 1)).join('.');
-}
+export { registrableDomain, publicSuffix, parseDomain };
 
 export const siteOf = (host) => registrableDomain(host, { includePrivate: true });
 export const isThirdParty = (host, site) => siteOf(host) !== site;
@@ -219,7 +162,7 @@ export function formatMs(ms) {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
 }
 export function daysBetween(a, b = Date.now()) {
-  return Math.round((new Date(b) - new Date(a)) / 86_400_000);
+  return Math.round((new Date(b).getTime() - new Date(a).getTime()) / 86_400_000);
 }
 export function truncate(s = '', n = 120) {
   s = String(s);

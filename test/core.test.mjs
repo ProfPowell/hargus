@@ -75,8 +75,12 @@ test('registrable domains', () => {
   assert.equal(registrableDomain('www.example.com'), 'example.com');
   assert.equal(registrableDomain('a.b.example.co.uk'), 'example.co.uk');
   assert.equal(registrableDomain('shop.example.com.au'), 'example.com.au');
+  assert.equal(registrableDomain('b.foo.kawasaki.jp'), 'b.foo.kawasaki.jp');
+  assert.equal(registrableDomain('www.city.kawasaki.jp'), 'city.kawasaki.jp');
   assert.equal(registrableDomain('profpowell.github.io'), 'github.io');
   assert.equal(siteOf('profpowell.github.io'), 'profpowell.github.io');
+  assert.equal(registrableDomain('bucket.s3.amazonaws.com'), 'amazonaws.com');
+  assert.equal(siteOf('bucket.s3.amazonaws.com'), 'bucket.s3.amazonaws.com');
   assert.equal(registrableDomain('localhost'), 'localhost');
   assert.equal(registrableDomain('10.0.0.1'), '10.0.0.1');
 });
