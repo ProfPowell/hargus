@@ -43,8 +43,15 @@ async function request(ctx, url, method, { blockPrivate = false } = {}) {
   let hops = 0;
   const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(TIMEOUT_MS)].filter(Boolean));
   for (;;) {
-    const res = await ctx.fetch(currentUrl, { method, credentials: 'omit', redirect: 'manual', signal, headers: { Accept: ACCEPT } });
-    if (REDIRECT_STATUSES.has(res.status)) {
+    let res = await ctx.fetch(currentUrl, { method, credentials: 'omit', redirect: 'manual', signal, headers: { Accept: ACCEPT } });
+    let wasOpaque = false;
+    if (res.type === 'opaqueredirect') {
+      // Chromium Fetch spec hides Location for redirect:'manual' even with <all_urls>: fall back to redirect:'follow'
+      // and enforce the private-host post-check below (cancelling any private response body immediately).
+      cancel(res);
+      wasOpaque = true;
+      res = await ctx.fetch(currentUrl, { method, credentials: 'omit', redirect: 'follow', signal, headers: { Accept: ACCEPT } });
+    } else if (REDIRECT_STATUSES.has(res.status)) {
       const location = res.headers?.get?.('location');
       if (location) {
         cancel(res);
@@ -59,8 +66,8 @@ async function request(ctx, url, method, { blockPrivate = false } = {}) {
       }
     }
     const finalUrl = res.url || currentUrl;
-    const redirected = hops > 0 || !!res.redirected;
-    if (blockPrivate && redirected && finalUrl !== url) {
+    const redirected = hops > 0 || wasOpaque || !!res.redirected;
+    if (blockPrivate && redirected) {
       let parsed;
       try { parsed = new URL(finalUrl); } catch { parsed = null; }
       if (!parsed || !/^https?:$/i.test(parsed.protocol) || isPrivateHost(parsed.hostname)) {

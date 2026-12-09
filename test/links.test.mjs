@@ -973,3 +973,74 @@ test('redirects: defense in depth rejects private finalUrl if fetch followed red
   assert.equal(out.data.checked[0].status, 0);
   assert.equal(out.data.checked[0].error, 'redirect to private network');
 });
+
+test('opaqueredirect: falls back to redirect: follow and enforces private-host post-check with body cancellation', async () => {
+  const opaque = () => ({ type: 'opaqueredirect', status: 0, ok: false, url: '', redirected: false, headers: new Headers(), body: null });
+
+  // Public page: public redirect succeeds; private redirect cancels body immediately and blocks without GET retry
+  const pubCalls = [];
+  const state = { ogReads: 0, ogCancelled: false };
+  const pubCtx = ctx({ internal: ['https://s.test/about', 'https://s.test/ssrf'], og: 'https://s.test/og-ssrf' });
+  pubCtx.fetch = async (url, init = {}) => {
+    pubCalls.push(`${init.method || 'GET'} ${init.redirect} ${url}`);
+    if (init.redirect === 'manual') return opaque();
+    if (url === 'https://s.test/about') {
+      const res = new Response(null, { status: 200 });
+      Object.defineProperty(res, 'url', { value: 'https://s.test/about/' });
+      Object.defineProperty(res, 'redirected', { value: true });
+      return res;
+    }
+    if (url === 'https://s.test/ssrf') {
+      const res = new Response(null, { status: 200 });
+      Object.defineProperty(res, 'url', { value: 'http://169.254.169.254/latest/meta-data/' });
+      Object.defineProperty(res, 'redirected', { value: true });
+      return res;
+    }
+    const body = new ReadableStream({
+      pull(c) { state.ogReads++; c.enqueue(new Uint8Array(10)); },
+      cancel() { state.ogCancelled = true; },
+    }, { highWaterMark: 0 });
+    const res = new Response(body, { status: 200 });
+    Object.defineProperty(res, 'url', { value: 'http://127.0.0.1/secret.png' });
+    Object.defineProperty(res, 'redirected', { value: true });
+    return res;
+  };
+  const pubOut = await plugin.run({}, pubCtx);
+  const about = pubOut.data.checked.find((x) => x.url === 'https://s.test/about');
+  assert.equal(about.status, 200);
+  assert.equal(about.finalUrl, 'https://s.test/about/');
+  assert.equal(about.redirected, true);
+  assert.ok(titles(pubOut).includes('1 links redirect — update them to their final URL'));
+  const ssrf = pubOut.data.checked.find((x) => x.url === 'https://s.test/ssrf');
+  assert.equal(ssrf.status, 0);
+  assert.equal(ssrf.error, 'redirect to private network');
+  assert.ok(!pubCalls.some((x) => x.startsWith('GET ') && x.includes('/ssrf')), 'blocked HEAD opaqueredirect must not retry with GET');
+  assert.equal(pubOut.data.ogImage.status, 0);
+  assert.equal(pubOut.data.ogImage.error, 'redirect to private network');
+  assert.equal(state.ogReads, 0, 'private og:image body must never be read');
+  assert.equal(state.ogCancelled, true, 'private og:image body must be cancelled immediately');
+
+  // Private page: redirect: follow succeeds to private target
+  const privCalls = [];
+  const privCtx = ctx({ internal: ['http://127.0.0.1:8080/old'], og: 'http://127.0.0.1:8080/og-old' });
+  privCtx.target = { finalUrl: 'http://127.0.0.1:8080/' };
+  privCtx.fetch = async (url, init = {}) => {
+    privCalls.push(`${init.method || 'GET'} ${init.redirect} ${url}`);
+    if (init.redirect === 'manual') return opaque();
+    const res = new Response(init.method === 'HEAD' ? null : 'abcd', { status: 200 });
+    Object.defineProperty(res, 'url', { value: url.replace('old', 'new') });
+    Object.defineProperty(res, 'redirected', { value: true });
+    return res;
+  };
+  const privOut = await plugin.run({}, privCtx);
+  assert.deepEqual(privCalls, [
+    'HEAD manual http://127.0.0.1:8080/old', 'HEAD follow http://127.0.0.1:8080/old',
+    'GET manual http://127.0.0.1:8080/og-old', 'GET follow http://127.0.0.1:8080/og-old',
+  ]);
+  assert.equal(privOut.data.checked[0].status, 200);
+  assert.equal(privOut.data.checked[0].finalUrl, 'http://127.0.0.1:8080/new');
+  assert.equal(privOut.data.checked[0].redirected, true);
+  assert.ok(titles(privOut).includes('1 links redirect — update them to their final URL'));
+  assert.equal(privOut.data.ogImage.status, 200);
+  assert.equal(privOut.data.ogImage.bytes, 4);
+});
