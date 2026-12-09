@@ -12,7 +12,7 @@ the conversation plus everything you learned about it.
 
 ```
 extension/   Chrome extension (MV3): capture, plugins, popup, viewer — no build step, no dependencies
-cli/         Node CLI: turn any HAR file into HAR-PLUS with the same plugins
+cli/         Node CLI: record live pages via Playwright, turn any HAR into HAR-PLUS, recheck punch lists
 examples/    Remote plugin example (Lighthouse over HTTP)
 docs/        FORMAT (the file format), PLUGINS (authoring), ARCHITECTURE (how it fits together)
 test/        node:test unit tests + Playwright end-to-end test
@@ -24,7 +24,7 @@ test/        node:test unit tests + Playwright end-to-end test
 2. **Load unpacked** → choose the `extension/` folder.
 3. Pin **HARgus** to the toolbar.
 
-axe-core is bundled and the **axe-core audit** plugin is on by default. `sh scripts/vendor-axe.sh [version]` upgrades the bundled copy.
+axe-core is bundled and the **axe-core audit** plugin is on by default (`sh scripts/vendor-axe.sh [version]` upgrades the bundled copy). The full Mozilla Public Suffix List is also bundled offline for accurate registrable-domain and first-party boundaries (`node scripts/update-psl.mjs` refreshes it).
 
 ## Take a reading
 
@@ -37,7 +37,10 @@ Open a page, click the toolbar button (or press <kbd>Alt</kbd>+<kbd>Shift</kbd>+
 | **Snapshot** | No reload; rebuilds approximate traffic from Resource Timing | Pages you cannot reload (posted forms, fragile state) |
 
 Capture options (popup or Options): desktop / mobile / tablet emulation, network + CPU throttling,
-cache bypass, full-page screenshot, extra views (desktop / tablet / phone, no JavaScript / no CSS / no images), which response bodies to keep.
+cache bypass, multi-run timing (1 / 3 / 5 runs), CDP code coverage, full-page screenshot, extra views
+(devices, no JavaScript / no CSS / no images, right-to-left / on-device translations / long text,
+vision deficiencies, dark mode / forced colours / high contrast / print, WCAG reflow / text spacing / 200% text,
+and CSS breakpoint edges), and which response bodies to keep.
 
 While capturing, Chrome shows a *"HARgus started debugging this browser"* bar — that is the
 `chrome.debugger` API at work. It disappears when the reading is done.
@@ -52,24 +55,34 @@ The reading page groups plugins by purpose. "Leaves your machine?" says what eac
 |---|---|---|
 | HTML composition | semantic vs. generic markup, landmarks, class conventions (BEM, utility-first, CSS Modules, CSS-in-JS), web components and shadow DOM, media, forms, inline styles/handlers, obsolete markup | no |
 | CSS composition | every stylesheet parsed by the browser (incl. cross-origin and shadow roots): layers, nesting, container queries, specificity, `!important`, custom properties, palette, typography, framework signals | no |
-| Technology stack | CMS, frameworks, servers, CDN, analytics, ads, marketing… built-in table plus the community Wappalyzer-format database (~7,600 technologies) | downloads the database from GitHub (weekly); nothing about the page |
+| Technology stack | CMS, frameworks, servers, CDN, analytics, ads, marketing, consent and payment vendors — built-in table plus the community Wappalyzer-format database (~7,600 technologies) | downloads the database from GitHub (weekly, cached); nothing about the page |
 | JavaScript & build | bundler/build fingerprints, modules, minification, legacy transpilation, public source maps, `eval`/`document.write`, compromised CDNs, platform API references | no |
-| Platform features (Baseline) | every HTML/CSS/JS/HTTP feature detected, labelled Widely / Newly / Limited available (W3C web-features) | downloads web-features data (weekly); nothing about the page |
+| Platform features (Baseline) | every HTML/CSS/JS/HTTP feature detected, labelled Widely / Newly / Limited available (W3C web-features) | downloads web-features data from jsDelivr (weekly, cached); nothing about the page |
+| Resilience | how much of the page (text and links) survives without JavaScript, CSS or images, from the views measured during capture | no |
+| Console | uncaught errors, console errors, CSP and mixed-content violations, deprecations and browser Issues during load | no |
+| Layout | layout breakage at the edges of the busiest CSS breakpoints, and `100vw` widths | no |
+| `<head>` order | orders the `<head>` by Capo.js weights from the HTML as served and flags elements that delay rendering | no |
 
 **Quality, performance & accessibility**
 
 | Plugin | What it reads | Leaves your machine? |
 |---|---|---|
 | Page metadata | title, description, canonical, OG/Twitter, JSON-LD organization, outline, links, forms, social profiles, contacts | no |
+| Content | reading level, heading structure, navigation and links on the page | no |
 | Web vitals | LCP, CLS, FCP, TTFB, blocking time, render-blocking resources | no |
-| Accessibility basics | alt text, labels, names, lang, zoom, headings, landmarks | no |
-| axe-core audit | full WCAG audit (bundled; includes needs-review results) | no |
-| Network | weight, mix, hosts, protocols, compression, caching, errors, redirects | no |
+| Images | sizes, formats, loading hints and savings measured by re-encoding the largest raster images as WebP and AVIF | re-downloads up to 20 images from their own hosts (cache-first, no cookies; no page data sent elsewhere) |
+| Images & alt text | every image with its alt text, a WAVE-style verdict and a thumbnail from the page screenshot | no |
+| Accessibility basics | alt text, labels, names, title, lang, zoom, duplicate IDs, tabindex, autoplay, hidden focusables | no |
+| Contrast | WCAG 2 contrast for every visible text element against its real background, with APCA as advice | no |
+| Structure | headings, landmarks, label-in-name, links, ARIA references, alt text, autocomplete, target size, focus order, focus styles and the keyboard walk | no |
+| axe-core audit | full WCAG audit with Deque axe-core (bundled; includes needs-review results) | no |
+| Accessibility views | reflow (320 px), text spacing, 200% text, dark mode, forced colours, contrast preference and print, from the views measured during capture | no |
+| Network | page weight, request mix, hosts, protocols, compression, caching, errors, redirects | no |
+| Code coverage | JavaScript and CSS not used during load (via CDP coverage), with estimated transfer cost | no |
 | HTML validation | W3C Nu Html Checker errors and warnings | page HTML → validator.w3.org (or your own) |
-| CSS validation | W3C CSS Validation Service on first-party stylesheets | CSS → jigsaw.w3.org (or your own) |
+| CSS validation | W3C CSS Validation Service on first-party stylesheets | CSS → jigsaw.w3.org (or your own; falls back to URL if CSS was not recorded) |
+| Link check | broken links, redirects, HTTPS → HTTP downgrades, Open Graph image size | requests every linked URL, on this site and elsewhere, from its own host (HEAD, then GET if HEAD fails; no cookies) and the Open Graph image; private-network links and redirects to them are skipped |
 | PageSpeed Insights | Lighthouse scores + real-user Core Web Vitals (Chrome UX Report); needs a free Google API key | URL → Google, which loads the page |
-| Images | sizes, formats, loading hints and savings measured by re-encoding | re-downloads up to 20 images from their own hosts (no page data sent elsewhere) |
-| Link check | broken links, redirects, HTTPS → HTTP downgrades, Open Graph image size | requests every linked URL, on this site and elsewhere, from its own host (HEAD, then GET if HEAD fails; no cookies); private-network links are skipped |
 
 The link check covers external links by default. To check only links on the page's own site, turn off
 the Link check option "Also check external links". It checks up to 2,500 links by default; set "Most links to check"
@@ -79,43 +92,44 @@ to 0 for no limit.
 
 | Plugin | What it reads | Leaves your machine? |
 |---|---|---|
-| Security | HTTPS/HSTS, TLS certificate, security headers, CSP, cookie flags, mixed content, version disclosure | no |
-| Mozilla Observatory *(off)* | security-header grade | hostname → Mozilla, which scans the site |
-| Exposure (Shodan) | open ports, CVEs, tags for first-party IPs | IPs → internetdb.shodan.io |
-| Reputation | AbuseIPDB, VirusTotal, GreyNoise (needs your keys) | IP/domain → those services |
+| Security | HTTPS/HSTS, TLS certificate, security headers, CSP quality, cookie flags, mixed content, version disclosure | no |
+| Mozilla Observatory *(off)* | security-header grade from Mozilla's HTTP Observatory | hostname → observatory-api.mdn.mozilla.net, which scans the site |
+| Exposure (Shodan) | open ports, CVEs, tags and co-hosted names for first-party IPs | IPs → internetdb.shodan.io |
+| Reputation | AbuseIPDB, VirusTotal, GreyNoise verdicts (needs your keys) | IP/domain → those services |
 
 **Infrastructure & intel**
 
 | Plugin | What it reads | Leaves your machine? |
 |---|---|---|
-| DNS | A/AAAA, CNAME chain, NS, MX, TXT, CAA, DNSSEC, SPF/DMARC/DKIM/MTA-STS/BIMI, verified SaaS | hostname → DoH resolver |
-| WHOIS (RDAP) | registrar, dates, status, registrant — RDAP, falling back to WHOIS for TLDs without it (e.g. `.edu`) | domain → rdap.org / registries; who-dat.as93.net fallback |
+| DNS | A/AAAA, CNAME chain, NS, MX, TXT, CAA, DNSSEC, SPF/DMARC/DKIM/MTA-STS/BIMI, verified SaaS | hostname/domain → DoH resolver |
+| WHOIS (RDAP) | registrar, dates, status, nameservers, registrant — RDAP, falling back to WHOIS for TLDs without it (e.g. `.edu`) | domain → rdap.org / registries; who-dat.as93.net fallback (CLI uses port 43) |
 | IP & hosting | reverse DNS, ASN, netblock owner, location, hosting/CDN provider | IPs → DoH (Team Cymru), rdap.org, ipinfo.io |
-| Well-known files | robots.txt + AI-crawler policy, security.txt, sitemap, ads.txt, llms.txt, app links, manifest | the site itself only |
-| History & popularity | Wayback Machine first/last capture and change frequency, Tranco rank | hostname → web.archive.org, tranco-list.eu |
+| Well-known files | robots.txt + AI-crawler policy, security.txt, sitemap, ads.txt, llms.txt, app links, manifest | the site itself only (no cookies) |
+| History & popularity | Wayback Machine first/last capture and change frequency, Tranco rank | hostname → web.archive.org; domain → tranco-list.eu |
 | CT subdomains *(off)* | hostnames from Certificate Transparency logs | domain → crt.sh |
 
 **Sustainability**
 
 | Plugin | What it reads | Leaves your machine? |
 |---|---|---|
-| Carbon | CO₂ per visit, estimated with the Sustainable Web Design Model v4 | hostnames → api.thegreenwebfoundation.org |
+| Carbon | CO₂ per visit, estimated with the Sustainable Web Design Model v4, with green-hosting check | hostnames → api.thegreenwebfoundation.org |
 
 **International**
 
 | Plugin | What it reads | Leaves your machine? |
 |---|---|---|
-| International | long text, right-to-left, logical CSS, lang and hreflang | no |
+| International | translation and right-to-left readiness: longer text, mirrored layout, text direction, logical CSS, `lang` and `hreflang` | no |
+| Language & text | declared vs. detected language (on-device via Chrome or script check), untagged passages, untranslated labels, character encoding, garbled text and hard-coded date/price formats | no |
 
 Every plugin returns three things: **data** (facts), a **summary** (the readout lines shown on the
 dashboard) and **findings** (`high` / `medium` / `low` / `info`, tagged security, performance,
-accessibility, seo, privacy, quality, infrastructure, intel, international or sustainability). Each result also records which
+accessibility, content, seo, privacy, quality, infrastructure, intel, international or sustainability). Each result also records which
 hosts it contacted.
 
 ### The report
 
 The reading page opens on an **Overview**: a screenshot, a one-line summary, an overall score and a
-card per area — Performance, Accessibility, Security, Build & content, Infrastructure,
+card per area — Performance, Accessibility, Security, Content, Build, Infrastructure,
 International and Sustainability — each with a 0–100 score, a grade, key numbers and its worst
 finding. Each area has its own page with charts
 (Web Vitals meters, page-weight donut, header checklists, request path, domain lifetime…),
@@ -124,9 +138,11 @@ its findings and every plugin's detail. "How is this scored?" on each area page 
 The **Screens** page lines the desktop, tablet and phone shots up at true relative size. Next to the
 original it puts the page without JavaScript, without CSS and without images, with how much text and
 how many links survive; the **Resilience** plugin turns that into findings, so a page that shows
-almost nothing without JavaScript is flagged. An International section adds right-to-left and
-long-text (pseudo-localized) views, which the **International** plugin checks for clipped text and
-sideways scrolling.
+almost nothing without JavaScript is flagged. An International section adds right-to-left, on-device
+translated (German, Arabic, Japanese) and long-text (pseudo-localized) views, which the **International**
+plugin checks for clipped text and sideways scrolling; additional views cover vision deficiencies,
+display preferences (dark mode, forced colours, high contrast, print), WCAG layout checks (320 px
+reflow, text spacing, 200% text) and CSS breakpoint edges.
 
 **Export → Print or save as PDF** prints every page in order. **Export → Standalone HTML report**
 saves a single `.html` file that opens anywhere without the extension. From the CLI:
@@ -134,25 +150,42 @@ saves a single `.html` file that opens anywhere without the extension. From the 
 
 ## Review readings
 
-The **Readings** page lists everything you captured (search, sort by issues, import HAR files).
-A reading page has: the readout panel, screenshots, all findings with filters, each plugin's
-detail, a network waterfall with request inspector, and notes/tags. Export as a full HAR-PLUS file,
-a lighter shareable one (no bodies, thumbnail only), or a Markdown brief for tickets and CRM notes.
-**Re-run analysis** applies newer plugins or settings to old readings without the live page.
+The **Readings** page lists everything you captured (search, sort by date, host or issues, and import
+HAR files). Switch between **By date** and **By site** to group readings under collapsible site
+sections; sites with two or more scored readings show a score trend sparkline and delta alongside the
+latest score and grade. Select readings to **Compare** side by side (up to 8 at once) or save them
+into **Sets** under the Sets tab to record repeated rounds over time.
+
+A reading page has: the overview and per-area dashboards, screenshots and extra views, all findings
+with filters, each plugin's detail, a network waterfall with request inspector, and notes/tags.
+Export as a full HAR-PLUS file, a lighter shareable one (no bodies, thumbnail only), a standalone
+HTML report, a punch list, or a Markdown brief for tickets and CRM notes. **Re-run analysis** applies
+newer plugins or settings to old readings without the live page.
 
 ## Command line
 
 ```sh
-node cli/harplus.mjs analyze site.har           # any HAR (DevTools, Firefox, Safari, Playwright…) → site.plus.har
+node cli/harplus.mjs record https://example.com  # record a live page (Playwright + extension) → example.com.plus.har
+node cli/harplus.mjs record https://example.com --device mobile --throttle slow-4g --no-views --report report.html
+node cli/harplus.mjs analyze site.har            # any HAR (DevTools, Firefox, Safari, Playwright…) → site.plus.har
 node cli/harplus.mjs analyze site.har --no-lookups --enable html-validate
 node cli/harplus.mjs summary site.plus.har --md  # readout + findings as Markdown
 node cli/harplus.mjs summary site.plus.har --report report.html  # standalone HTML report
 node cli/harplus.mjs plugins
 ```
 
+`hargus record <url>` launches headless Chromium with the unpacked extension (install once with
+`npm install && npx playwright install chromium`), runs the full capture including page-phase plugins,
+and writes `<host-path>.plus.har` (or `-o <file>`). Options: `--device <desktop|mobile|tablet>`,
+`--throttle <none|slow-4g|3g>`, `--runs <1|3|5>`, `--no-views` (skip extra views for faster capture),
+`--no-lookups` (offline only), `--settings <file>`, `--profile <general|content|commerce|webapp|public>`,
+`--timeout <S>` (seconds per timing run, default 300), `--report <file>`, `--md`, `--headed` (visible
+Chromium) and `-q` / `--quiet`.
+
 Keys come from `PAGESPEED_API_KEY`, `HARPLUS_IPINFO_TOKEN`, `ABUSEIPDB_KEY`, `VT_API_KEY`, `GREYNOISE_KEY`.
-Page-phase plugins need the live page, so they only run in the extension. The CLI queries WHOIS
-over port 43 directly; `--no-lookups` keeps everything (including the fingerprint download) offline.
+For `analyze`, page-phase plugins need the live page, so they only run in the extension or via `record`.
+The CLI queries WHOIS over port 43 directly; `--no-lookups` keeps everything (including the fingerprint
+download) offline.
 
 ## Punch list and recheck
 
@@ -244,12 +277,16 @@ it, record the set again and export a fresh list.
 - In the wordmark, "HAR" is set in IBM Plex Mono 600 and "gus" in Instrument Sans 700. In running
   text, write the name in the surrounding font. See [docs/brand/README.md](docs/brand/README.md).
 
-## Tests
+## Tests and checks
 
 ```sh
 npm test            # unit tests: recorder, plugin host, every plugin against mocked services, CLI
+npm run typecheck   # TypeScript checkJs static check over extension/core/ (tsconfig.json)
 npm run test:e2e    # loads the extension into Chromium via Playwright against a local test site
+npm run clean:e2e   # removes test/e2e/out artifacts
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `npm test` on Node 20 and 22 and `npm run typecheck` on every push to `main` and pull request.
 
 ## Related tools and where the ideas came from
 
@@ -267,7 +304,6 @@ HARgus borrows liberally — use these alongside it, or wrap them as remote plug
 
 ## Ideas
 
-Readings over time (diff two readings of the same site), headless capture from the CLI via
-Playwright, a runtime JavaScript API census (instrument the page before load to see which APIs
-actually run — including fingerprinting), DevTools coverage (unused CSS/JS bytes), WebSocket frames,
-Public Suffix List accuracy, company enrichment plugins for sales research, SSL Labs as a remote plugin.
+A runtime JavaScript API census (instrument the page before load to see which APIs actually run —
+including fingerprinting), WebSocket frames, company enrichment plugins for sales research, SSL Labs
+as a remote plugin.

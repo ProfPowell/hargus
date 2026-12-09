@@ -30,13 +30,14 @@ export default {
   version: '0.1.0',
   phase: 'analyze',                // 'page' | 'analyze' | 'enrich'
   group: 'build',                  // readout section: build | quality | security | infrastructure | other
-  area: 'performance',             // optional: performance | accessibility | security | build | infrastructure | international | sustainability
+  area: 'performance',             // optional: performance | accessibility | security | content | build | infrastructure | international | sustainability
                                    //   (default from group: quality → performance, other → build)
   description: 'One line for Options and the CLI.',
   disclosure: 'Sends X to Y.',     // REQUIRED if data leaves the machine; shown with ↗ in the UI
   tags: ['security'],
   defaultEnabled: true,            // false = user opts in
   after: [],                       // same-phase dependencies
+  needs: [],                       // optional: ['views'] holds the plugin (and anything `after` it) until deferred views finish
   timeoutMs: 20000,                // default 20 s
   options: [                       // rendered in Options; values arrive in ctx.options
     { key: 'limit', label: 'Max items', type: 'number', default: 10 },
@@ -74,7 +75,7 @@ the page, so they **cannot use imports or outer variables**. Pass what they need
 | `ctx.har` | the reading (same as `reading`) |
 | `ctx.target` | `{ url, finalUrl, host, origin, domain, site, title }` |
 | `ctx.options` | this plugin's options merged over defaults |
-| `ctx.keys` | API keys from Options (`ipinfo`, `abuseipdb`, `virustotal`, `greynoise`) |
+| `ctx.keys` | API keys from Options (`pagespeed`, `ipinfo`, `abuseipdb`, `virustotal`, `greynoise`) |
 | `ctx.results` | results of plugins that already ran |
 | `ctx.collected` | page phase: `collect()` output |
 | `ctx.probe` | `probe.collect()` output, if captured |
@@ -82,9 +83,12 @@ the page, so they **cannot use imports or outer variables**. Pass what they need
 | `ctx.fetchJSON(url, init)` | `fetch` + status check + JSON; throws `HttpError` (with `.status`) |
 | `ctx.dns(name, type)` | DNS-over-HTTPS lookup, cached across plugins for the run → `{ status, ad, answers: [{ name, type, ttl, data }] }` |
 | `ctx.whois(domain)` | port-43 WHOIS (Node CLI only; undefined in the browser) → `{ text, server }` |
+| `ctx.cache` | optional shared cache for large reference data (fingerprints, web-features) |
+| `ctx.detectLanguage(text)` | optional text-language detector (`chrome.i18n.detectLanguage` in the extension) → `{ code, share, reliable } \| null` |
+| `ctx.signal` | `AbortSignal` for the plugin's timeout |
 | `ctx.progress(text)` | shows running text on the reading tab's checklist, for example "Checking links 42/120"; a no-op in the CLI unless the CLI's `onProgress` prints it |
 | `ctx.skip(reason)` | stop with status `skipped` (not an error) |
-| `ctx.util` | helpers from `core/har-util.js`: `mainEntry`, `redirectChain`, `serverIPs`, `header`, `resHeader`, `registrableDomain`, `isThirdParty`, `isIP`, `isPrivateIP`, `formatBytes`… |
+| `ctx.util` | helpers from `core/har-util.js`: `mainEntry`, `redirectChain`, `serverIPs`, `header`, `resHeader`, `registrableDomain`, `siteOf`, `isThirdParty`, `isIP`, `isPrivateIP`, `formatBytes`… |
 
 Throwing marks the result `error` with the message. Findings with an unknown severity become `info`.
 
@@ -97,9 +101,9 @@ Text exports show a rating as "value (needs improvement)".
 
 ## Findings
 
-A finding is `{ severity, category, title }` plus optional fields: `severity` is `high | medium | low | info`, and `category` picks the area it counts toward (see [Scores](#scores)).
+A finding is `{ severity, category, title }` plus optional fields: `severity` is `high | medium | low | info`, and `category` picks the area it counts toward (see [Scores](#scores)). Optional fields include `detail`, `evidence`, `ref`, `tags` (up to 20 strings), `id` (stable rule id within the plugin), `subject` (disambiguates multiple findings with the same `id` on one page for punch-list `HG-` IDs), extent fields (`count`, `of`, `unit`), and `places`.
 
-A finding that affects a number of elements may also say how many:
+A finding that affects a number of elements may say how many (see `core/extent.js` for `populationFor` and `withExtent`):
 
 ```js
 { severity: 'high', category: 'accessibility', title: '65 links have no name', count: 65, of: 819, unit: 'links' }
@@ -110,6 +114,14 @@ A finding that affects a number of elements may also say how many:
 - `unit`: a plural noun for the report, as in "65 of 819 links (7.9%)".
 
 `count` and `of` must be positive integers; anything else (a string such as `'65'`, 0, a negative, NaN, a fraction) is ignored, as if the field were missing. If `of` is less than `count`, it is raised to `count`. A `count` with no valid `of` is shown but adds no extent. Never parse counts out of the title.
+
+A finding may also list `places` — up to 200 plain objects naming the exact elements, URLs, source lines or HAR entries affected:
+
+```js
+places: [{ url: 'https://example.com/missing.png', status: 404, region: 'main', line: 88, selector: 'main > img', entry: 14 }]
+```
+
+Whitelisted keys: `url`, `text`, `region`, `selector`, `file`, `note` (strings capped at 500 characters), `status` (number or string ≤ 20 characters), and `line`, `entry` (non-negative integers). The report renders them with `h.places()`, and Markdown briefs / punch lists include them as indented bullets (console findings keep only `status` and `line` in Markdown so page messages don't leak user data).
 
 A result may list `supersedes: ['plugin:findingId']`. Those findings are dropped from scores and lists only when this plugin finishes `ok`, so nothing goes unreported if it fails.
 
@@ -128,7 +140,7 @@ A result may list `supersedes: ['plugin:findingId']`. Those findings are dropped
 | `h.checklist([{ label, ok, note }])` | ✓ / ✗ list |
 | `h.flow([{ title, sub }])` | node → node diagram |
 | `h.timeline({ start, end, startLabel, endLabel, label })` | span with a "today" pin |
-| `h.spark(values, { label })`, `h.legend(items)`, `h.icon(name)`, `h.badges(techs)`, `h.rate(v, good, poor)` | small pieces |
+| `h.spark(values, { label })`, `h.stats(items)`, `h.scoreBar(...)`, `h.checks(items)`, `h.status(...)`, `h.mix(...)`, `h.legend(items)`, `h.icon(name)`, `h.badges(techs)`, `h.rate(v, good, poor)` | small pieces |
 
 Colours: pass `color: 'var(--c1)'` … `'var(--c8)'`, `'var(--c-other)'` or a `#hex` colour; anything else falls back to the neutral colour.
 
@@ -200,7 +212,7 @@ The overall score is the weighted mean of the measured areas, using the active *
 
 If a measured critical area scores below 60, the overall score is capped at 69 (a D), and the report says why.
 
-Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, else F.
+Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, else F, with `+` for the top 3 points of a band (e.g. A+ ≥ 97) and `−` for the bottom 3 (e.g. A− 90–92).
 
 ## Render helpers (`h`)
 
@@ -208,10 +220,12 @@ Grades: A ≥ 90, B ≥ 80, C ≥ 70, D ≥ 60, else F.
 it came from another helper. Plugin data comes from web pages and remote services; never build
 HTML by string concatenation.
 
-`h.html\`…\``, `h.kv(pairs)`, `h.table(rows, columns)`, `h.list(items)`, `h.tags(items)`,
-`h.sub(title, content)`, `h.link(url, text)`, `h.json(value)`, `h.bytes(n)`, `h.ms(n)`,
+`h.html\`…\``, `h.kv(pairs)`, `h.table(rows, columns, { fold })`, `h.list(items, { fold })`, `h.tags(items, { fold })`,
+`h.fold(items, draw, { fold })`, `h.sub(title, content, opts)`, `h.url(url)`, `h.link(url, text)`, `h.value(number, unit)`,
+`h.places(items, { interactive })`, `h.more(summary, body, meta)`, `h.notice(text, { state })`,
+`h.issue(issue, opts)`, `h.issues(list, opts)`, `h.json(value)`, `h.bytes(n)`, `h.ms(n)`,
 `h.check(bool)`, `h.sev(severity)`, `h.rating('good' | 'needs improvement' | 'poor')`,
-`h.outline(headings)`. Empty values are skipped, so you can pass optional fields freely.
+`h.outline(headings)`. Empty values are skipped, so you can pass optional fields freely; `table`, `list`, `tags` and `fold` collapse past 8 items into an "N more" disclosure by default (`fold: false` shows all).
 Without `render()`, the viewer shows `data` with a generic renderer.
 
 ## Large reference data

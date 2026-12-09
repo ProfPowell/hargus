@@ -33,9 +33,13 @@ The product that writes these files is HARgus; the format keeps the name HAR-PLU
 | `screenshots` | array | captured images — see below |
 | `probes` | object | raw in-page data collected for non-page plugins, keyed by plugin id (`_contacted` lists hosts contacted while preparing the probe) |
 | `plugins` | object | plugin results keyed by plugin id — see below |
+| `coverage` | object | CDP JavaScript and CSS load-coverage summary (`{ js, css }` or `{ skipped }`) |
+| `runs` | object | multi-run timing samples (`{ requested, samples, skipped }`), present when `capture.runs > 1` |
+| `timing` | object | capture timing summary (`{ coreMs, viewsMs }`) |
+| `analysis` | string | `"pending"` while the reading tab is finishing analysis/lookups, `"done"` once complete |
 | `tags` | string[] | user tags |
 | `notes` | string | user notes |
-| `stripped` | object | present on shared copies: `{ screenshots, bodies }` |
+| `stripped` | object | present on shared copies: `{ screenshots, bodies, console }` |
 
 ### `target`
 
@@ -54,11 +58,16 @@ The product that writes these files is HARgus; the format keeps the name HAR-PLU
 ### `capture`
 
 `mode` (`reload` | `snapshot` | `record` | `import`), `device` (`desktop` | `mobile` | `tablet`),
-`throttle`, `bypassCache`, `bodies` (`none` | `document` | `text` | `all`), `maxBodyKB`, `scroll`,
+`throttle`, `bypassCache`, `runs` (completed timing runs, default `1`), `coverage` (boolean),
+`bodies` (`none` | `document` | `text` | `all`), `maxBodyKB`, `scroll`,
 `fullPage`, `userAgent`, `viewport` `{ width, height, dpr }`, `startedAt`, `durationMs`,
 `viewsMs` (time spent on views, not included in `durationMs`), `reachedIdle`, `timeline` `[{ stage, ms }]`, `childTargets` (cross-site iframes/workers recorded),
+`console` (`{ entries, dropped }` — errors, violations, deprecations and browser Issues during load; entry texts are cleared in shared copies when `stripped.console === "counts"`),
 `warnings` (string[]),
 `views` (per-view measurements, see below), `viewsSkipped` (`[{ view, reason }]`),
+`viewsPending` (boolean while deferred views are still running in the browser; removed once merged or exported),
+`viewChecks` (`{ [view]: { ok, … } }` — self-checks verifying each view's emulation took effect),
+`breakpoints` (number[] — busiest CSS px breakpoints sampled for edge views),
 `source` and `fileName` (imports), and `tls`:
 
 ```jsonc
@@ -84,10 +93,17 @@ One record per origin, first connection seen.
 
 Full-page shots are capped at 20,000 CSS px tall and scaled to stay under WebP's 16,383 px limit.
 
-`view` is one of `desktop`, `tablet`, `mobile` (devices, captured in place by resizing the viewport) or
-`nojs`, `nocss`, `noimages` (the page without scripts, styles or images) or
-`rtl` (`dir="rtl"` on `<html>`) and `pseudo` (text pseudo-localized: accented and about 40 % longer, padded with groups of five dots so lines can wrap). Shots without `view`
-(older readings) belong to the capture device's view. The thumbnail is of the capture device only.
+`view` is one of:
+
+- **Devices** (captured in place by resizing the viewport): `desktop`, `tablet`, `mobile`
+- **Resilience** (without scripts, styles or images): `nojs`, `nocss`, `noimages`
+- **International**: `rtl` (`dir="rtl"` on `<html>`), `translated-de`, `translated-ar`, `translated-ja` (on-device Chrome Translator), and `pseudo` (text pseudo-localized: accented and about 40 % longer, padded with groups of five dots so lines can wrap)
+- **Vision deficiency**: `protanopia`, `deuteranopia`, `tritanopia`, `achromatopsia`, `blurred`, `lowcontrast`
+- **Display & media emulation**: `dark`, `forced` (`forced-colors: active`), `morecontrast`, `print`
+- **WCAG layout**: `spacing` (WCAG 1.4.12 text spacing), `reflow` (320 px), `text200` (200% text size)
+- **CSS breakpoint edges**: `bp<width>-below` (`width − 1` px) and `bp<width>-at` (`width` px)
+
+Shots without `view` (older readings) belong to the capture device's view. The thumbnail is of the capture device only.
 The no-JS view disables scripts in the top document only, so cross-site iframes still run their own scripts.
 
 ### `capture.views`
@@ -107,13 +123,13 @@ What a reader can see in each view, measured in the page:
 elements, `imagesWithAlt` counts images with an `alt` attribute (including `alt=""`). The
 **Resilience** plugin compares each view with the capture device's view. `noscript` is true when `<noscript>` content shows at least 200 characters of text (tracking pixels and one-line 'enable JavaScript' notices don't count).
 
-`overflowX` is how many px the page is wider than the window; `clipped` counts text elements whose content is cut off by `overflow: hidden/clip` (or an ellipsis); `rtlChars` is the share of letters that are Hebrew or Arabic; `rtlUnmarked` is the share of letters that are Hebrew or Arabic and shown left-to-right; `dir` is the document direction; `truncated` is `true` when the measurement hit its node or time cap. The **International** plugin compares the `rtl` and `pseudo` views with the capture device's view.
+`overflowX` is how many px the page is wider than the window (`rootClipX` is true when `html` or `body` clips `overflow-x`, and `scrollsX` reports whether the document actually scrolls sideways); `clipped` counts text elements whose content is cut off by `overflow: hidden/clip` (or an ellipsis); `rtlChars` is the share of letters that are Hebrew or Arabic; `rtlUnmarked` is the share of letters that are Hebrew or Arabic and shown left-to-right; `dir` is the document direction; `bg` is the measured background luminance (used by the dark-mode check); `overflowers` lists elements wider than the viewport at breakpoint edges (`[{ selector, width }]`); `truncated` is `true` when the measurement hit its node or time cap. The **International** plugin compares `rtl`, translated and `pseudo` views with the capture device's view; **Accessibility views** checks `reflow`, `spacing`, `text200`, `dark`, `forced`, `morecontrast` and `print`; **Layout** checks the `bp<width>-below` and `bp<width>-at` breakpoint-edge views.
 
 ### `plugins[id]`
 
 ```jsonc
 {
-  "id": "dns", "name": "DNS", "version": "0.1.0", "phase": "enrich",
+  "id": "dns", "name": "DNS", "version": "0.1.0", "phase": "enrich", "area": "infrastructure",
   "status": "ok" | "skipped" | "error",
   "error": "…",                     // reason when skipped / error
   "ranAt": "2026-10-08T16:40:00.000Z", "durationMs": 412,
@@ -122,12 +138,18 @@ elements, `imagesWithAlt` counts images with an `alt` attribute (including `alt=
   "findings": [
     {
       "severity": "high" | "medium" | "low" | "info",
-      "category": "security" | "performance" | "accessibility" | "seo" | "privacy" | "quality" | "infrastructure" | "intel",
+      "category": "security" | "performance" | "accessibility" | "content" | "seo" | "privacy" | "quality" | "infrastructure" | "intel" | "international" | "sustainability",
       "title": "No DMARC policy",
       "detail": "…",                // optional
       "evidence": "…",              // optional string or JSON
       "ref": "https://…",           // optional documentation link
-      "id": "…"                     // optional stable id within the plugin, e.g. "asset-errors"
+      "tags": ["…"],                // optional (up to 20 strings)
+      "id": "…",                    // optional stable rule id within the plugin, e.g. "asset-errors"
+      "subject": "…",               // optional disambiguator when one rule emits multiple findings per page
+      "count": 12, "of": 48, "unit": "links", // optional positive-integer extent fields
+      "places": [                   // optional (up to 200): exact elements, URLs, lines or HAR entries
+        { "url": "…", "status": 404, "text": "…", "region": "nav", "line": 42, "selector": "nav > a", "file": "…", "note": "…", "entry": 3 }
+      ]
     }
   ],
   "supersedes": [ "network:asset-errors" ], // optional: "pluginId:findingId" of other plugins' findings this result replaces
@@ -170,3 +192,4 @@ Bodies are optional and controlled by `capture.bodies`.
 - Readers must ignore unknown fields in `_harplus` and in plugin `data`.
 - Plain HAR files are upgraded by adding `_harplus` (see `ensureHarPlus` in `extension/core/harplus.js`).
 - Additive changes bump the minor version; breaking changes bump the major version.
+- Named **Sets** (compare sets and site page sets) live in the extension's IndexedDB `sets` store and reference readings by `log._harplus.id`, keeping each HAR-PLUS file self-contained.
