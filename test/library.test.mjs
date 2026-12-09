@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cardHtml, setCardHtml, siteCardHtml } from '../extension/ui/library-card.js';
+import { readFileSync } from 'node:fs';
+import { cardHtml, setCardHtml, siteCardHtml, siteGroupHtml } from '../extension/ui/library-card.js';
+import { groupReadingsBySite } from '../extension/core/library-groups.js';
 
 const base = { id: 'a1', title: 'Example', host: 'example.com', capturedAt: 0, entries: 3, bytes: 100, mode: 'load' };
 
@@ -118,4 +120,59 @@ test('siteCardHtml: progress line says page, only while running', () => {
   const round = { at: 1, state: 'running', readings: [{ url: 'https://a.com/', state: 'analysing', id: 'r1' }, { url: 'https://a.com/news', state: 'waiting' }] };
   assert.match(String(siteCardHtml(siteSet([round]), { running: true })), /data-progress="w1"[^>]*>Recording · page 1 of 2: a\.com, analysing</);
   assert.match(String(siteCardHtml(siteSet([round]))), /data-progress="w1"[^>]*><\/div>/);
+});
+
+test('siteGroupHtml: renders collapsible site header, sparkline, delta pill, latest score, and selectable cards', () => {
+  const rows = [
+    { ...base, id: 'r1', title: 'Home Mar', host: 'www.example.com', capturedAt: '2026-03-01T12:00:00Z', score: 70, status: 'warning' },
+    { ...base, id: 'r2', title: 'Docs Apr', host: 'docs.example.com', capturedAt: '2026-04-01T12:00:00Z', score: 88, status: 'good' },
+  ];
+  const [group] = groupReadingsBySite(rows);
+  const out = String(siteGroupHtml(group, { selectable: true, sets: [], open: true }));
+  assert.match(out, /<details class="site-group" data-site="example\.com" open>/);
+  assert.match(out, /<span class="site-group-name">example\.com<\/span>/);
+  assert.match(out, /2 readings · 2 hosts · latest Apr 1, 2026/);
+  assert.match(out, /<svg class="chart trend-spark" data-dir="up"/);
+  assert.match(out, /class="trend-delta" data-dir="up"/);
+  assert.match(out, /\+18/);
+  assert.match(out, /up 18 points, from 70 to 88/);
+  assert.match(out, /class="site-group-score"/);
+  assert.match(out, /<strong>B\+<\/strong><small>good<\/small>/);
+  assert.match(out, /data-select="r1"/);
+  assert.match(out, /data-select="r2"/);
+
+  const closed = String(siteGroupHtml(group, { open: false }));
+  assert.match(closed, /<details class="site-group" data-site="example\.com">/);
+  assert.doesNotMatch(closed, /<details class="site-group"[^>]* open>/);
+});
+
+test('siteGroupHtml: single reading omits sparkline and delta pill; unscored site omits score cluster', () => {
+  const [one] = groupReadingsBySite([{ ...base, id: 'r1', score: 82, status: 'warning', capturedAt: '2026-04-01T00:00:00Z' }]);
+  const oneOut = String(siteGroupHtml(one));
+  assert.match(oneOut, /1 reading · Apr 1, 2026/);
+  assert.doesNotMatch(oneOut, /trend-spark|trend-delta/);
+  assert.match(oneOut, /site-group-score/);
+
+  const [unscored] = groupReadingsBySite([{ ...base, id: 'r2', score: null, capturedAt: '2026-04-01T00:00:00Z' }]);
+  const unscoredOut = String(siteGroupHtml(unscored));
+  assert.doesNotMatch(unscoredOut, /site-group-metrics|trend-spark|site-group-score/);
+});
+
+test('siteGroupHtml: escapes untrusted site names and titles', () => {
+  const [group] = groupReadingsBySite([
+    { ...base, id: 'x1', site: '<b>evil</b>.example', title: '<script>x</script>', capturedAt: '2026-03-01T00:00:00Z', score: 60 },
+    { ...base, id: 'x2', site: '<b>evil</b>.example', title: 'Ok', capturedAt: '2026-03-02T00:00:00Z', score: 50 },
+  ]);
+  const out = String(siteGroupHtml(group));
+  assert.doesNotMatch(out, /<b>evil<\/b>|<script>/);
+  assert.match(out, /&lt;b&gt;evil&lt;\/b&gt;\.example/);
+  assert.match(out, /data-dir="down"/);
+  assert.match(out, /−10/);
+});
+
+test('library.html wires library-groups.css and the view toggle defaulting to By date', () => {
+  const html = readFileSync(new URL('../extension/ui/library.html', import.meta.url), 'utf8');
+  assert.match(html, /<link rel="stylesheet" href="library-groups\.css">/);
+  assert.match(html, /data-view="date"[^>]*aria-pressed="true"/);
+  assert.match(html, /data-view="site"[^>]*aria-pressed="false"/);
 });

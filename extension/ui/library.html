@@ -6,6 +6,7 @@
   <title>Readings — HARgus</title>
   <link rel="icon" href="../icons/icon-32.png">
   <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="library-groups.css">
   <script type="module" src="library.js"></script>
 </head>
 <body class="library">
@@ -29,6 +30,10 @@
         <option value="host">Host</option>
         <option value="issues">Most high/medium findings</option>
       </select>
+      <div class="view-toggle" role="group" aria-label="Group readings">
+        <button type="button" class="view-btn" data-view="date" aria-pressed="true">By date</button>
+        <button type="button" class="view-btn" data-view="site" aria-pressed="false">By site</button>
+      </div>
       <label class="btn" for="import">Import HAR…</label>
       <input type="file" id="import" accept=".har,.json,application/json" multiple hidden>
       <label class="chip"><input type="checkbox" id="import-lookups"> run lookups on import</label>

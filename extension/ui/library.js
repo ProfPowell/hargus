@@ -5,27 +5,69 @@ import { runPlugins } from '../core/plugin-host.js';
 import { getPlugins } from '../plugins/index.js';
 import { html, toast, download } from './render.js';
 import { sitePunch, sitePunchMarkdown, siteBlocker } from '../core/site-punchlist.js';
-import { cardHtml, setCardHtml, siteCardHtml } from './library-card.js';
+import { cardHtml, setCardHtml, siteCardHtml, siteGroupHtml } from './library-card.js';
+import { groupReadingsBySite } from '../core/library-groups.js';
 import { parseUrlList, newSet, setFromReadings, addToSet, isSiteSet } from '../core/sets.js';
 import { MAX_SITES } from '../core/compare.js';
 
+const VIEW_STORAGE_KEY = 'hargus:library-view';
 const $ = (s) => document.querySelector(s);
 let all = [];
 let sets = [];
 const selected = new Set();
 let visible = new Set();
+const collapsedSites = new Set();
+
+function readStoredView() {
+  try {
+    const v = localStorage.getItem(VIEW_STORAGE_KEY);
+    return v === 'site' ? 'site' : 'date';
+  } catch {
+    return 'date';
+  }
+}
+
+let viewMode = readStoredView();
+
+function syncViewButtons() {
+  for (const b of document.querySelectorAll('[data-view]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.view === viewMode));
+  }
+}
+
+function setViewMode(next) {
+  viewMode = next === 'site' ? 'site' : 'date';
+  try { localStorage.setItem(VIEW_STORAGE_KEY, viewMode); } catch { /* ignore storage restrictions */ }
+  syncViewButtons();
+  closeMenu();
+  render();
+}
 
 function render() {
   const q = $('#q').value.trim().toLowerCase();
   const sort = $('#sort').value;
-  let rows = all.filter((r) => !q || [r.title, r.host, r.url, r.notes, ...(r.tags || [])].join(' ').toLowerCase().includes(q));
+  let rows = all.filter((r) => !q || [r.title, r.host, r.site, r.target?.site, r.url, r.notes, ...(r.tags || [])].join(' ').toLowerCase().includes(q));
   const issues = (r) => (r.counts?.high || 0) * 100 + (r.counts?.medium || 0);
-  if (sort === 'old') rows = rows.reverse();
+  if (sort === 'old') rows = [...rows].reverse();
   if (sort === 'host') rows = [...rows].sort((a, b) => a.host.localeCompare(b.host));
   if (sort === 'issues') rows = [...rows].sort((a, b) => issues(b) - issues(a));
-  $('#count').textContent = all.length ? `${rows.length} of ${all.length} readings` : '';
-  $('#list').innerHTML = rows.length ? String(html`${rows.map((r) => cardHtml(r, { selectable: true, sets }))}`)
-    : String(html`<p class="empty">${all.length ? 'No readings match.' : 'No readings yet. Open a page, click the HARgus toolbar button and take a reading — or import a HAR file.'}</p>`);
+  const list = $('#list');
+  const grouped = viewMode === 'site';
+  list.classList.toggle('grid', !grouped);
+  list.classList.toggle('site-groups', grouped);
+  if (grouped) {
+    const groups = groupReadingsBySite(rows, { sort });
+    $('#count').textContent = all.length
+      ? `${rows.length} of ${all.length} readings across ${groups.length} ${groups.length === 1 ? 'site' : 'sites'}`
+      : '';
+    list.innerHTML = groups.length
+      ? String(html`${groups.map((g) => siteGroupHtml(g, { selectable: true, sets, open: !collapsedSites.has(g.site) }))}`)
+      : String(html`<p class="empty">${all.length ? 'No readings match.' : 'No readings yet. Open a page, click the HARgus toolbar button and take a reading — or import a HAR file.'}</p>`);
+  } else {
+    $('#count').textContent = all.length ? `${rows.length} of ${all.length} readings` : '';
+    list.innerHTML = rows.length ? String(html`${rows.map((r) => cardHtml(r, { selectable: true, sets }))}`)
+      : String(html`<p class="empty">${all.length ? 'No readings match.' : 'No readings yet. Open a page, click the HARgus toolbar button and take a reading — or import a HAR file.'}</p>`);
+  }
   visible = new Set(rows.map((r) => r.id));
   syncSelection();
 }
@@ -260,6 +302,17 @@ $('#set-list').addEventListener('click', async (e) => {
 
 $('#q').addEventListener('input', render);
 $('#sort').addEventListener('change', render);
+for (const b of document.querySelectorAll('[data-view]')) {
+  b.addEventListener('click', () => setViewMode(b.dataset.view));
+}
+syncViewButtons();
+
+$('#list').addEventListener('toggle', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLDetailsElement) || !el.matches('details.site-group[data-site]')) return;
+  if (el.open) collapsedSites.delete(el.dataset.site);
+  else collapsedSites.add(el.dataset.site);
+}, true);
 
 $('#list').addEventListener('click', async (e) => {
   const menu = e.target.closest('[data-add-menu]');

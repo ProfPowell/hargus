@@ -2,8 +2,9 @@
 
 import { formatBytes } from '../core/har-util.js';
 import { grade, VERDICT } from '../core/score.js';
-import { html, h } from './render.js';
+import { html, raw, h } from './render.js';
 import { isSiteSet } from '../core/sets.js';
+import { formatDelta, formatShortDate, trendSparklineSvg } from '../core/library-groups.js';
 
 export const RECORD_NO_COMPARE = "Recordings of several pages can't be compared yet";
 
@@ -94,4 +95,57 @@ export function setCardHtml(set, { running = false } = {}) {
       <button class="btn ghost danger" type="button" data-delete-set="${set.id}">Delete</button>
     </div>
   </article>`;
+}
+
+const DELTA_GLYPH = { up: '↗', down: '↘', flat: '→' };
+
+function deltaPillHtml(trend) {
+  if (!trend) return '';
+  const dir = trend.direction;
+  const glyph = DELTA_GLYPH[dir] || '→';
+  const signed = formatDelta(trend.delta);
+  const abs = Math.abs(Math.round(trend.delta * 10) / 10);
+  const first = Math.round(trend.first);
+  const latest = Math.round(trend.latest);
+  const sr = dir === 'up'
+    ? `up ${abs} ${abs === 1 ? 'point' : 'points'}, from ${first} to ${latest}`
+    : dir === 'down'
+      ? `down ${abs} ${abs === 1 ? 'point' : 'points'}, from ${first} to ${latest}`
+      : `no change, steady at ${latest}`;
+  return html`<span class="trend-delta" data-dir="${dir}" title="${sr}"><span aria-hidden="true">${glyph}</span> <span aria-hidden="true">${signed}</span><span class="sr-only">${sr}</span></span>`;
+}
+
+function siteInitial(site) {
+  const m = String(site || '').match(/[a-z0-9]/i);
+  return m ? m[0].toUpperCase() : '?';
+}
+
+/** One collapsible site group: site header, reading count, trend sparkline + delta pill, latest score, and cards. */
+export function siteGroupHtml(group, { selectable = false, sets = [], open = true } = {}) {
+  const countText = `${group.count} ${group.count === 1 ? 'reading' : 'readings'}`;
+  const hostsText = group.hosts?.length > 1 ? `${group.hosts.length} hosts` : '';
+  const latestDate = formatShortDate(group.latest?.capturedAt);
+  const dateText = latestDate ? (group.count > 1 ? `latest ${latestDate}` : latestDate) : '';
+  const meta = [countText, hostsText, dateText].filter(Boolean).join(' · ');
+  const spark = group.trend ? trendSparklineSvg(group.trend, { site: group.site }) : '';
+  const g = group.latestScore != null ? (group.latestGrade ?? grade(group.latestScore)) : null;
+  const verdict = group.latestScore != null ? VERDICT[group.latestStatus] : null;
+  return html`<details class="site-group" data-site="${group.site}"${open ? raw(' open') : ''}>
+    <summary class="site-group-head">
+      <div class="site-group-id">
+        <span class="site-group-fav" aria-hidden="true">${siteInitial(group.site)}</span>
+        <div class="site-group-title">
+          <span class="site-group-name">${group.site}</span>
+          <span class="site-group-meta">${meta}</span>
+        </div>
+      </div>
+      ${spark || group.latestScore != null ? html`<div class="site-group-metrics">
+        ${spark ? html`<div class="site-group-trend">${raw(spark)}${deltaPillHtml(group.trend)}</div>` : ''}
+        ${group.latestScore != null ? html`<div class="site-group-score">${h.ring({ value: group.latestScore, size: 36, status: group.latestStatus, label: `Latest score for ${group.site}` })}<div class="site-group-grade" data-status="${group.latestStatus}"><strong>${g || Math.round(group.latestScore)}</strong>${verdict ? html`<small>${verdict}</small>` : ''}</div></div>` : ''}
+      </div>` : ''}
+    </summary>
+    <div class="site-group-body">
+      <div class="grid">${(group.readings || []).map((r) => cardHtml(r, { selectable, sets }))}</div>
+    </div>
+  </details>`;
 }
