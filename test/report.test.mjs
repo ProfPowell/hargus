@@ -1621,3 +1621,24 @@ test('waterfall: with several runs the legend says the markers are the full read
   const legend = out.slice(out.indexOf('class="wf-legend"'), out.indexOf('</p>', out.indexOf('class="wf-legend"')));
   assert.match(legend, /markers are from the full reading, not the median of 3 runs/);
 });
+
+test('waterfall ruler tags near-end ticks so labels stay inside the cell; standalone mark uses var(--accent)', () => {
+  const r = load();
+  const out = String(networkTable(r, allRows(r)));
+  assert.match(out, /<span class="tick-end" style="left:(?:8[89]|9\d|100)/);
+  const doc = standaloneDocument(r, getPlugins(), { css: '' });
+  assert.match(doc, /fill="var\(--accent\)"/);
+  assert.doesNotMatch(doc, /fill="#0A7C71"/i);
+});
+
+test('theme: polish invariants (tabular numerals, segmented control token, flush fix-first, issue-group casing)', () => {
+  const css = readFileSync(new URL('../extension/ui/theme.css', import.meta.url), 'utf8');
+  assert.match(css, /\.fix-first > \.panel-body \{ padding: var\(--sp-2\) 0 0; \}/);
+  assert.match(css, /\.views \.seg \{[^}]*background: var\(--segment\)/);
+  assert.match(css, /\.pane \.issue-group \{[^}]*text-transform: none;/);
+  assert.match(css, /\.net \.ruler span\.tick-end \{[^}]*translateX\(-100%\)/);
+  assert.match(css, /table\.data \{[^}]*font-variant-numeric: tabular-nums;/);
+  assert.match(css, /\.status-strip \{[^}]*font-variant-numeric: tabular-nums;/);
+  assert.match(css, /\.net-more button/);
+  assert.match(css, /kbd \{[^}]*border-radius:/);
+});

@@ -741,7 +741,7 @@ export function networkTable(reading, rows, { limit = NET_PAGE, sort = { key: 'i
         ${interactive
           ? html`<th scope="col" class="tl-head" aria-sort="${ariaSort(sort, 'start')}"><button type="button" class="sort" data-sort="start">Timeline${sortMark(sort, 'start')}</button>`
           : html`<th scope="col" class="tl-head"><span class="tl-label">Timeline</span>`}
-          <div class="ruler" aria-hidden="true">${model.ticks.map((t) => html`<span style="left:${t.left}%">${formatMs(t.ms)}</span>`)}</div></th></tr></thead>
+          <div class="ruler" aria-hidden="true">${model.ticks.map((t) => html`<span${t.left > 88 ? raw(' class="tick-end"') : ''} style="left:${t.left}%">${formatMs(t.ms)}</span>`)}</div></th></tr></thead>
       <tbody>${items.map((x) => (x.group ? groupRow(x) : entryRow(x, false)))}</tbody>
     </table></div>
     ${total > items.length ? html`<p class="note net-more">Showing ${fmtN(items.length)} of ${fmtN(total)} · <button type="button" data-net-more>Show ${fmtN(Math.min(NET_PAGE, total - items.length))} more</button></p>` : ''}`;
@@ -1068,7 +1068,7 @@ export function standaloneDocument(reading, plugins, { css = '', scores, setting
 <style>${safeCss}</style>
 </head>
 <body class="reading standalone">
-<header class="appbar"><span class="brand"><svg class="mark" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><path d="M2 16c3.8-6.2 8.4-9.3 14-9.3s10.2 3.1 14 9.3c-3.8 6.2-8.4 9.3-14 9.3S5.8 22.2 2 16z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><rect x="9" y="11.4" width="7" height="2.4" rx="1.2" fill="#0A7C71"/><rect x="12" y="14.8" width="9" height="2.4" rx="1.2" fill="#0A7C71"/><rect x="16" y="18.2" width="7" height="2.4" rx="1.2" fill="#0A7C71"/></svg> <span class="wordmark"><b>HAR</b>gus</span></span><span class="appbar-title">${esc([t.title || t.host, t.finalUrl || t.url, when].filter(Boolean).join(' · '))}</span><div class="actions"><button type="button" class="btn help-btn" popovertarget="help" aria-label="Help"><span aria-hidden="true">?</span> Help</button></div></header>
+<header class="appbar"><span class="brand"><svg class="mark" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><path d="M2 16c3.8-6.2 8.4-9.3 14-9.3s10.2 3.1 14 9.3c-3.8 6.2-8.4 9.3-14 9.3S5.8 22.2 2 16z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><rect x="9" y="11.4" width="7" height="2.4" rx="1.2" fill="var(--accent)"/><rect x="12" y="14.8" width="9" height="2.4" rx="1.2" fill="var(--accent)"/><rect x="16" y="18.2" width="7" height="2.4" rx="1.2" fill="var(--accent)"/></svg> <span class="wordmark"><b>HAR</b>gus</span></span><span class="appbar-title">${esc([t.title || t.host, t.finalUrl || t.url, when].filter(Boolean).join(' · '))}</span><div class="actions"><button type="button" class="btn help-btn" popovertarget="help" aria-label="Help"><span aria-hidden="true">?</span> Help</button></div></header>
 <main id="app">${renderReport(reading, plugins, { scores, settings, interactive: false })}</main>
 </body>
 </html>

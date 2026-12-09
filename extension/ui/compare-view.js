@@ -251,7 +251,7 @@ export function compareDocument(model, opts = {}, { css = '', fonts = {} } = {})
 <style>${inlineAssets(css, fonts)}</style>
 </head>
 <body class="compare standalone">
-<header class="appbar"><span class="brand"><svg class="mark" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><path d="M2 16c3.8-6.2 8.4-9.3 14-9.3s10.2 3.1 14 9.3c-3.8 6.2-8.4 9.3-14 9.3S5.8 22.2 2 16z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><rect x="9" y="11.4" width="7" height="2.4" rx="1.2" fill="#0A7C71"/><rect x="12" y="14.8" width="9" height="2.4" rx="1.2" fill="#0A7C71"/><rect x="16" y="18.2" width="7" height="2.4" rx="1.2" fill="#0A7C71"/></svg> <span class="wordmark"><b>HAR</b>gus</span></span><span class="appbar-title">${esc(`Comparing ${listAnd(names)}`)}</span></header>
+<header class="appbar"><span class="brand"><svg class="mark" viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><path d="M2 16c3.8-6.2 8.4-9.3 14-9.3s10.2 3.1 14 9.3c-3.8 6.2-8.4 9.3-14 9.3S5.8 22.2 2 16z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><rect x="9" y="11.4" width="7" height="2.4" rx="1.2" fill="var(--accent)"/><rect x="12" y="14.8" width="9" height="2.4" rx="1.2" fill="var(--accent)"/><rect x="16" y="18.2" width="7" height="2.4" rx="1.2" fill="var(--accent)"/></svg> <span class="wordmark"><b>HAR</b>gus</span></span><span class="appbar-title">${esc(`Comparing ${listAnd(names)}`)}</span></header>
 <main id="app">${renderCompare(model, { ...opts, interactive: false })}</main>
 </body>
 </html>
