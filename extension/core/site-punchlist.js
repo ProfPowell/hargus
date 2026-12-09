@@ -199,6 +199,9 @@ const STANDS_SHOWN = 10;
  * when the punch comes from a recheck of another host; `checkedAt` and `summary` add a "Rechecked" line; `added`
  * entries are { page: path, item }, or { page: SITE_SCOPE, item, pages } for a new site-wide item; `dismissed` (IDs or { id, title }) and `dismissedPages` (paths) are kept in the
  * block and listed under `## Dismissed`.
+ * @param {any} set
+ * @param {any} punch
+ * @param {{ statuses?: Record<string, any>, siteStatuses?: Record<string, any>, added?: any[], dismissed?: any[], dismissedPages?: string[], checkedAt?: string, summary?: any, baseUrl?: string }} [opts]
  */
 export function sitePunchMarkdown(set, punch, {
   statuses = {}, siteStatuses = {}, added = [], dismissed = [], dismissedPages = [], checkedAt, summary, baseUrl,
@@ -346,6 +349,8 @@ function pagesOf({ meta, visiblePages, visibleIds }) {
 /**
  * The paths a recheck records: the list's pages neither dismissed nor damaged (a damaged page reads can't check and
  * gets its line back when the list is rewritten); with `only`, that one path (or an error).
+ * @param {any} list
+ * @param {{ only?: string }} [opts]
  */
 export function pagesToCheck(list, { only } = {}) {
   const { live, damaged } = pagesOf(list);
@@ -375,6 +380,9 @@ const cantCheck = (reason, prev) => {
  * start URL and coverage), punch, statuses, siteStatuses, added, dismissed, dismissedPages, summary, exitCode }.
  * exitCode 1 when any item, or any page of a site-wide item, is still there or unchecked, anything is new, or any
  * listed page could not be checked (this run or, not read since, an earlier one); else 0.
+ * @param {any} list
+ * @param {Record<string, any>} [results]
+ * @param {{ base?: string, local?: boolean, now?: number, plugins?: any[], held?: Record<string, string>, only?: string }} [opts]
  */
 export function recheckSite(list, results = {}, { base, local = false, now = Date.now(), plugins = [], held = {}, only } = {}) {
   const { meta, visibleIds } = list;

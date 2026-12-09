@@ -99,6 +99,7 @@ export function shouldOfferTabs({ startFailed, discovery, grouping, via }) {
  * How discovery reads a page by plain request: no cookies, redirects followed (a redirect to another site is then
  * listed, not read), HTML only. Each request ends after `timeoutMs` as "did not finish loading"; `signal` (Stop) ends
  * the request under way, which discovery counts as not read.
+ * @param {{ fetch?: typeof globalThis.fetch, signal?: AbortSignal, timeoutMs?: number }} [opts]
  */
 export function plainFetcher({ fetch = globalThis.fetch, signal, timeoutMs = PLAIN_TIMEOUT_MS } = {}) {
   return async (url) => {

@@ -8,9 +8,15 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "test:e2e": "node test/e2e/run.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "clean:e2e": "node -e \"import('node:fs').then(fs => fs.rmSync('test/e2e/out', { recursive: true, force: true }))\"",
     "hargus": "node cli/harplus.mjs",
     "harplus": "node cli/harplus.mjs",
     "vendor:axe": "sh scripts/vendor-axe.sh"
+  },
+  "devDependencies": {
+    "playwright": "^1.50.0",
+    "typescript": "^5.7.0"
   },
   "engines": { "node": ">=20" }
 }

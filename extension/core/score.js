@@ -138,9 +138,15 @@ function metricInput(areaId, results) {
   return null;
 }
 
+/**
+ * @param {any} reading
+ * @param {any[]} [plugins]
+ * @param {{ profile?: string }} [opts]
+ */
 export function scoreReading(reading, plugins = [], { profile } = {}) {
   const prof = resolveProfile(profile);
   const results = reading.log._harplus?.plugins || {};
+  /** @type {Record<string, any>} */
   const areas = Object.fromEntries(AREAS.map((a) => [a.id, {
     ...a, weight: prof.weights[a.id], critical: prof.critical.includes(a.id),
     score: null, grade: null, status: 'none', measured: false,

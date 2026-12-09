@@ -149,6 +149,7 @@ export function nestedTargets(results = {}) {
  *   other verdicts → alert (with alt); headings and landmarks → structure; keyboard stops → keyboard with n.
  * A heuristic or contrast-plugin mark on a box that axe or the image list already marked in the same category is not
  * repeated (an image's verdict replaces, say, a11y-structure's "unhelpful alt" on the same image).
+ * @param {{ violations?: any[], incomplete?: any[], heuristics?: any[], contrast?: any[], images?: any[], headings?: any[], landmarks?: any[], keyboard?: any, boxes?: any }} [opts]
  */
 export function buildMarks({ violations, incomplete, heuristics, contrast, images, headings, landmarks, keyboard, boxes } = {}) {
   const at = boxes instanceof Map ? boxes : new Map(arr(boxes));
@@ -241,6 +242,8 @@ const rank = (c) => { const i = PRIORITY.indexOf(c); return i < 0 ? PRIORITY.len
 /**
  * The marks for a reading's results: axe, the a11y-basics and a11y-structure findings, contrast, the images (with
  * verdicts), structure and the keyboard walk, with `boxes` from the collector. Kept in PRIORITY order, capped.
+ * @param {Record<string, any>} [results]
+ * @param {{ images?: any[], keyboard?: any, boxes?: any }} [opts]
  */
 export function marksFromResults(results = {}, { images, keyboard, boxes } = {}) {
   const axe = ok(results.axe)?.data;

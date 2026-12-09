@@ -71,7 +71,12 @@ export function jsFiles(profileResult = [], { documentUrl = '' } = {}) {
   return collect(rows);
 }
 
-/** CSS.stopRuleUsageTracking `ruleUsage` + styleSheetAdded headers → File[]; unused = length − union of used rule ranges. */
+/**
+ * CSS.stopRuleUsageTracking `ruleUsage` + styleSheetAdded headers → File[]; unused = length − union of used rule ranges.
+ * @param {any[]} [ruleUsage]
+ * @param {Map<any, any>} [headers]
+ * @param {{ documentUrl?: string, mainFrameId?: string }} [opts]
+ */
 export function cssFiles(ruleUsage = [], headers = new Map(), { documentUrl = '', mainFrameId } = {}) {
   const doc = noHash(documentUrl);
   const used = new Map();
@@ -103,7 +108,11 @@ export function cssFiles(ruleUsage = [], headers = new Map(), { documentUrl = ''
   return collect(rows);
 }
 
-/** File[] → { files (largest `cap` by unusedBytes, with thirdParty), totalBytes, unusedBytes, fileCount } with true totals. */
+/**
+ * File[] → { files (largest `cap` by unusedBytes, with thirdParty), totalBytes, unusedBytes, fileCount } with true totals.
+ * @param {any[]} [files]
+ * @param {{ site?: string, cap?: number }} [opts]
+ */
 export function summarize(files = [], { site, cap = COVERAGE_CAP } = {}) {
   let totalBytes = 0;
   let unusedBytes = 0;
@@ -118,6 +127,7 @@ export function summarize(files = [], { site, cap = COVERAGE_CAP } = {}) {
 /**
  * Raw CDP coverage for one load → the stored `log._harplus.coverage` shape. `skip.js` / `skip.css` is a reason that
  * kind was not collected: it is stored as that kind's `{ skipped }` in place of its summary.
+ * @param {{ profile?: any, ruleUsage?: any[], headers?: Map<any, any>, documentUrl?: string, mainFrameId?: string, idle?: boolean, skip?: { js?: string, css?: string } }} [opts]
  */
 export function buildCoverage({ profile, ruleUsage, headers, documentUrl = '', mainFrameId, idle = true, skip = {} } = {}) {
   const site = siteOf(hostOf(documentUrl));

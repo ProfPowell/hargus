@@ -125,6 +125,7 @@ async function runOne(plugin, reading, env, shared) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error(`timed out after ${timeoutMs / 1000}s`)), timeoutMs);
   env.onProgress?.({ plugin: plugin.id, name: plugin.name, status: 'running' });
+  /** @type {{ status: string, error?: string, data: any, findings: any[], summary: any[], supersedes?: any }} */
   let result;
   try {
     const ctx = makeContext(plugin, reading, env, shared, ctrl.signal, contacted);

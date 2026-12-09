@@ -179,6 +179,8 @@ const goodTarget = (t) => !!t && t.exists && t.visible && (t.focusable || t.land
  * Findings from a recorded walk. focusables: [{ selector, tabindex }] with a positive tabindex from the DOM;
  * clickables: [{ selector, text }] that look clickable but are not focusable; focusableCount: focusable elements in
  * the DOM; nameCovered: selectors of unnamed stops axe already reported under its name rules (left out here).
+ * @param {any} k
+ * @param {{ focusables?: any[], clickables?: any[], focusableCount?: number, nameCovered?: string[] }} [opts]
  */
 export function analyzeKeyboard(k, { focusables = [], clickables = [], focusableCount, nameCovered = [] } = {}) {
   const findings = [];

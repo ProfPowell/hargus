@@ -61,6 +61,7 @@ export function countMatches(text, kind, { max = 10 } = {}) {
   return out;
 }
 
+/** @type {Array<[string, RegExp]>} */
 const SCRIPTS = [
   ['Latin', /\p{Script=Latin}/u],
   ['Cyrillic', /\p{Script=Cyrillic}/u],

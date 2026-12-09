@@ -14,8 +14,10 @@ export const PAGE_LEVEL = new Set([
 /** Element rules with no population to count against (the candidates are guesses, not a set of like elements). */
 const NO_POPULATION = new Set(['possible-heading', 'possible-list', 'layout-table', 'forced-icons']);
 
+/** @type {[string, string]} */
 const FOCUSABLE = ['focusables', 'focusable elements'];
 // First match wins: [test, population key, unit].
+/** @type {Array<[(id: string) => boolean, string, string]>} */
 const RULES = [
   [(id) => /(^|-)link(s|-|$)|multi-text|broken-anchor/.test(id), 'links', 'links'],
   [(id) => /alt|image|img|svg|object-alt|no-name/.test(id) && !id.startsWith('kb-'), 'images', 'images'],
@@ -35,7 +37,8 @@ const posInt = (x) => Number.isInteger(x) && x > 0;
 export function populationFor(id, pop) {
   if (PAGE_LEVEL.has(id) || NO_POPULATION.has(id)) return null;
   const p = pop || {};
-  const [key, unit] = (RULES.find(([match]) => match(String(id))) || [null, ...FOCUSABLE]).slice(1);
+  const hit = RULES.find(([match]) => match(String(id)));
+  const [key, unit] = hit ? [hit[1], hit[2]] : FOCUSABLE;
   if (posInt(p[key])) return { of: p[key], unit };
   // Links, buttons and fields are focusable, so focusables is a fair stand-in; text, images and headings are not.
   if (['links', 'buttons', 'fields'].includes(key) && posInt(p.focusables)) return { of: p.focusables, unit: FOCUSABLE[1] };

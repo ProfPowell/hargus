@@ -44,6 +44,7 @@ export function verdictSentence(scores) {
   return parts.join(' ');
 }
 
+/** @type {Array<[RegExp, RegExp | null, string]>} */
 const REASONS = [
   [/translat/i, /time(d)? ?out|in time/i, "the on-device translator didn't load in time"],
   [/time(d)? ?out|out of time/i, null, 'it took too long'],

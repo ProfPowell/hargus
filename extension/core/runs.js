@@ -33,13 +33,18 @@ export function sampleOf(collected) {
   };
 }
 
-/** Median, range and "varies" for one timing across runs; null with fewer than 2 finite values. */
+/**
+ * Median, range and "varies" for one timing across runs; null with fewer than 2 finite values.
+ * @param {any[]} values
+ * @param {{ bands?: [number, number], pctRule?: boolean, floor?: number }} [opts]
+ */
 export function spread(values, { bands, pctRule = true, floor = 0 } = {}) {
   const v = finite(values);
   if (v.length < 2) return null;
   const min = Math.min(...v);
   const max = Math.max(...v);
   const med = median(v);
+  /** @type {{ median: number | null, min: number, max: number, n: number, varies: boolean, bands?: Record<string, number> }} */
   const out = { median: med, min, max, n: v.length, varies: false };
   if (bands) {
     const [good, poor] = bands;

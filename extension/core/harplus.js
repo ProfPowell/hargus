@@ -46,7 +46,11 @@ export function createReading({ pages = [], entries = [], tls = {}, target, capt
   };
 }
 
-/** Accept any HAR 1.2 file (DevTools, Firefox, Safari, Playwright…) and add a _harplus block. */
+/**
+ * Accept any HAR 1.2 file (DevTools, Firefox, Safari, Playwright…) and add a _harplus block.
+ * @param {any} har
+ * @param {{ source?: string, fileName?: string }} [opts]
+ */
 export function ensureHarPlus(har, { source = 'import', fileName } = {}) {
   if (!har?.log || !Array.isArray(har.log.entries)) throw new Error('Not a HAR file (missing log.entries)');
   const log = har.log;
@@ -113,7 +117,12 @@ export function screenshotURL(shot) {
   return `data:${shot.mimeType};base64,${shot.data}`;
 }
 
-/** Lightweight record for the readings library list. */
+/**
+ * Lightweight record for the readings library list.
+ * @param {any} reading
+ * @param {any[]} [plugins]
+ * @param {{ profile?: string }} [opts]
+ */
 export function indexRecord(reading, plugins = [], { profile } = {}) {
   const hp = reading.log._harplus;
   const shots = hp.screenshots || [];

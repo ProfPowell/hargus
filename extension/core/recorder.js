@@ -384,7 +384,7 @@ export function parseSetCookies(lines = []) {
       else if (key === 'domain') cookie.domain = val;
       else if (key === 'expires') {
         const d = new Date(val);
-        if (!isNaN(d)) cookie.expires = d.toISOString();
+        if (!Number.isNaN(d.getTime())) cookie.expires = d.toISOString();
       } else if (key === 'max-age') cookie._maxAge = Number(val);
       else if (key === 'httponly') cookie.httpOnly = true;
       else if (key === 'secure') cookie.secure = true;

@@ -168,7 +168,12 @@ export function siteLabels(sites) {
   return out;
 }
 
-/** The comparison model the compare page draws: sites, overall, areas, metrics, face-off, the single-run note and layout. */
+/**
+ * The comparison model the compare page draws: sites, overall, areas, metrics, face-off, the single-run note and layout.
+ * @param {any[]} sites
+ * @param {any[]} [plugins]
+ * @param {{ profile?: string }} [opts]
+ */
 export function compareReadings(sites, plugins = [], { profile } = {}) {
   const prof = resolveProfile(profile);
   const allUrls = sites.map(siteUrl);

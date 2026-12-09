@@ -263,6 +263,9 @@ function howTo(path) {
  * reading is a recheck of another host; `checkedAt` and `summary` add a "Rechecked" line; `dismissed` (IDs, or
  * { id, title }, of entries a person deleted) is kept in the block so a recheck never brings them back, and listed under
  * `## Dismissed`; `ran` (plugin ids that finished ok in the original reading) defaults to this reading's, null leaves it out.
+ * @param {any} reading
+ * @param {any[]} items
+ * @param {{ statuses?: Record<string, any>, added?: any[], url?: string, checkedAt?: string, summary?: any, dismissed?: any[], ran?: string[] | null }} [opts]
  */
 export function punchMarkdown(reading, items, { statuses = {}, added = [], url: listUrl, checkedAt, summary, dismissed = [], ran } = {}) {
   const hp = reading.log._harplus || {};
@@ -413,6 +416,8 @@ const hostName = (url) => {
  * `ran` (plugins that finished ok in the original reading), and on a local URL the validators that upload the page to
  * a public endpoint (their items read can't check with the `held` reason). `extra` (--settings) keeps a plugin on when
  * it sets enabled: true, or a validator on when its endpoint is local. A list without `ran` turns off only the validators.
+ * @param {any} meta
+ * @param {{ ids?: string[], local?: boolean, extra?: Record<string, any> }} [opts]
  */
 export function recheckPlugins(meta, { ids = [], local = false, extra = {} } = {}) {
   const want = isObj(extra?.plugins) ? extra.plugins : {};
@@ -555,6 +560,9 @@ export function itemStatus(reading, item, { hit = false, isLocal = false, held =
  * fix's `since`). `added`: new IDs, leaving out dismissed ones and, locally, Deploy/Timing ones. `pathMismatch`: the
  * IDs' path differs from the list's, no listed item matched, yet a new item shares a plugin and rule with one (the
  * page was found under another path). exitCode 0 when nothing is still there and nothing is new, else 1.
+ * @param {any} list
+ * @param {any} reading
+ * @param {{ url?: string, path?: string, local?: boolean, now?: number, plugins?: any[], held?: Record<string, string> }} [opts]
  */
 export function recheckList(list, reading, { url, path, local = false, now = Date.now(), plugins = [], held = {} } = {}) {
   const { meta, visibleIds } = list;

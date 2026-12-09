@@ -240,6 +240,9 @@ function itemPlace(it, entryOf) {
  * pageUrl is the page's final URL; missingCount is Content's count of links to missing anchors, which can be
  * more than the links it kept (the title then says how many were checked). entryOf(url) is the HAR index of the
  * recorded request for a URL, or undefined; it gives each place its entry.
+ * @param {string} group
+ * @param {any[]} items
+ * @param {{ pageUrl?: string, missingCount?: number, entryOf?: (url: string) => number | undefined }} [opts]
  */
 export function groupFinding(group, items, { pageUrl, missingCount, entryOf } = {}) {
   if (!items?.length) return null;
