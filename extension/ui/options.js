@@ -7,7 +7,23 @@ import { html, toast } from './render.js';
 import { getIn, setIn } from './paths.js';
 
 const $ = (s) => document.querySelector(s);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 let settings;
+
+/** Validate a remote plugin URL: require https:, except http: on loopback (localhost, 127.0.0.1, [::1]). */
+export function validateRemoteUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? '').trim();
+  let u;
+  try { u = new URL(trimmed); } catch {
+    return { ok: false, error: 'Enter a valid endpoint URL.' };
+  }
+  if (u.protocol === 'https:') return { ok: true, url: u.href };
+  if (u.protocol === 'http:') {
+    if (LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return { ok: true, url: u.href };
+    return { ok: false, error: 'Remote plugin URLs must use https:// (plain http:// is allowed only for localhost, 127.0.0.1, or [::1]).' };
+  }
+  return { ok: false, error: 'Remote plugin URLs must use https:// (or http:// for localhost, 127.0.0.1, or [::1]).' };
+}
 
 function field(o, path) {
   if (o.type === 'checkbox') return html`<label class="chip"><input type="checkbox" data-path="${path}" data-default="${String(!!o.default)}"> ${o.label}</label>`;
@@ -56,47 +72,89 @@ function flashSaved() {
   flashSaved.t = setTimeout(() => { $('#saved').textContent = ''; }, 1500);
 }
 
-document.addEventListener('change', async (e) => {
-  const el = e.target;
-  if (!el.dataset?.path) return;
-  const value = el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value.trim() === '' ? undefined : Number(el.value)) : el.dataset.path === 'capture.runs' ? Number(el.value) : el.value; // an empty number field is unset: the default applies
-  settings = await updateSettings((s) => setIn(s, el.dataset.path, value));
-  flashSaved();
-});
+let wipeTimer = null;
+function disarmWipe(btn) {
+  clearTimeout(wipeTimer);
+  wipeTimer = null;
+  delete btn.dataset.armed;
+  btn.textContent = 'Delete all readings';
+}
 
-$('#remote-add').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const f = Object.fromEntries(new FormData(e.target));
-  const id = `${f.name}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'remote';
-  settings = await updateSettings((s) => {
-    s.remotes = [...(s.remotes || []), { id, name: f.name, url: f.url, send: f.send, token: f.token || undefined, timeoutSec: Number(f.timeoutSec) || 120, enabled: true }];
+function setRemoteError(msg) {
+  const el = $('#remote-error');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.hidden = !msg;
+}
+
+function wireEvents() {
+  document.addEventListener('change', async (e) => {
+    const el = e.target;
+    if (!el.dataset?.path) return;
+    const value = el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value.trim() === '' ? undefined : Number(el.value)) : el.dataset.path === 'capture.runs' ? Number(el.value) : el.value; // an empty number field is unset: the default applies
+    settings = await updateSettings((s) => setIn(s, el.dataset.path, value));
+    flashSaved();
   });
-  e.target.reset();
-  renderRemotes();
-  bind();
-  toast(`Added ${f.name}`);
-});
 
-$('#remotes').addEventListener('click', async (e) => {
-  const btn = e.target.closest('[data-remove]');
-  if (!btn) return;
-  settings = await updateSettings((s) => { s.remotes.splice(Number(btn.dataset.remove), 1); });
-  renderRemotes();
-  bind();
-});
+  $('#remote-add').elements.url?.addEventListener('input', (e) => {
+    e.target.setCustomValidity?.('');
+    setRemoteError('');
+  });
 
-$('#wipe').addEventListener('click', async () => {
-  const btn = $('#wipe');
-  if (!btn.dataset.armed) {
-    btn.dataset.armed = '1';
-    btn.textContent = 'Really delete every reading?';
-    setTimeout(() => { delete btn.dataset.armed; btn.textContent = 'Delete all readings'; }, 4000);
-    return;
-  }
-  await deleteAll();
-  toast('All readings deleted');
-  usage();
-});
+  $('#remote-add').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const urlInput = e.target.elements.url;
+    const check = validateRemoteUrl(f.url);
+    if (!check.ok) {
+      setRemoteError(check.error);
+      urlInput?.setCustomValidity?.(check.error);
+      urlInput?.reportValidity?.();
+      urlInput?.focus?.();
+      return;
+    }
+    urlInput?.setCustomValidity?.('');
+    setRemoteError('');
+    const id = `${f.name}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'remote';
+    settings = await updateSettings((s) => {
+      s.remotes = [...(s.remotes || []), { id, name: f.name, url: check.url, send: f.send, token: f.token || undefined, timeoutSec: Number(f.timeoutSec) || 120, enabled: true }];
+    });
+    e.target.reset();
+    renderRemotes();
+    bind();
+    toast(`Added ${f.name}`);
+  });
+
+  $('#remotes').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-remove]');
+    if (!btn) return;
+    settings = await updateSettings((s) => { s.remotes.splice(Number(btn.dataset.remove), 1); });
+    renderRemotes();
+    bind();
+  });
+
+  $('#wipe').addEventListener('click', async () => {
+    const btn = $('#wipe');
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = '1';
+      btn.textContent = 'Really delete every reading?';
+      clearTimeout(wipeTimer);
+      wipeTimer = setTimeout(() => disarmWipe(btn), 4000);
+      return;
+    }
+    disarmWipe(btn);
+    btn.disabled = true;
+    try {
+      await deleteAll();
+      toast('All readings deleted');
+      await usage();
+    } catch (err) {
+      toast(`Could not delete readings: ${err?.message || 'storage error'}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
 
 async function usage() {
   const n = (await listReadings()).length;
@@ -140,23 +198,27 @@ async function rescore() {
   }
 }
 
-$('#scoring').addEventListener('change', async (e) => {
-  const el = e.target;
-  settings = await updateSettings((s) => {
-    s.scoring ||= { profile: 'general', custom: { weights: {}, critical: [] } };
-    if (el.name === 'profile') s.scoring.profile = el.value;
-    if (el.dataset.weight) s.scoring.custom.weights[el.dataset.weight] = Math.max(0, Number(el.value) || 0);
-    if (el.dataset.critical) {
-      const set = new Set(s.scoring.custom.critical || []);
-      if (el.checked) set.add(el.dataset.critical); else set.delete(el.dataset.critical);
-      s.scoring.custom.critical = [...set];
-    }
+function wireScoring() {
+  $('#scoring').addEventListener('change', async (e) => {
+    const el = e.target;
+    settings = await updateSettings((s) => {
+      s.scoring ||= { profile: 'general', custom: { weights: {}, critical: [] } };
+      if (el.name === 'profile') s.scoring.profile = el.value;
+      if (el.dataset.weight) s.scoring.custom.weights[el.dataset.weight] = Math.max(0, Number(el.value) || 0);
+      if (el.dataset.critical) {
+        const set = new Set(s.scoring.custom.critical || []);
+        if (el.checked) set.add(el.dataset.critical); else set.delete(el.dataset.critical);
+        s.scoring.custom.critical = [...set];
+      }
+    });
+    flashSaved();
+    if (el.name === 'profile' || settings.scoring.profile === 'custom') rescore();
   });
-  flashSaved();
-  if (el.name === 'profile' || settings.scoring.profile === 'custom') rescore();
-});
+}
 
 async function init() {
+  wireEvents();
+  wireScoring();
   settings = await getSettings();
   renderScoring();
   renderPlugins();
@@ -165,4 +227,4 @@ async function init() {
   usage();
 }
 
-init();
+if (typeof document !== 'undefined') init();

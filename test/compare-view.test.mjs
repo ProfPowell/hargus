@@ -293,3 +293,32 @@ test('the profile note', () => {
 test('notes render above the comparison', () => {
   assert.match(text(renderCompare(three(), opts({ notes: ['Showing the first 8 of 10 readings'] }))), /Showing the first 8 of 10 readings/);
 });
+
+test('isImg: accepts strict raster base64 data URLs and rejects image/svg+xml and invalid payloads', () => {
+  for (const mime of ['png', 'jpeg', 'webp', 'gif', 'avif']) {
+    const uri = `data:image/${mime};base64,${PNG}`;
+    const m = model({ sites: [site('a.com', { favicon: uri, thumb: uri })] });
+    const out = String(renderCompare(m, opts()));
+    assert.match(out, new RegExp(`<img class="cmp-fav" src="${uri.replace(/[+]/g, '\\+')}"`), `favicon ${mime}`);
+    assert.match(out, new RegExp(`<img class="cmp-thumb" src="${uri.replace(/[+]/g, '\\+')}"`), `thumb ${mime}`);
+  }
+  for (const bad of [
+    'data:image/svg+xml;base64,PHN2Zz4=',
+    'data:image/x-icon;base64,AAAA',
+    'data:image/png;base64,',
+    'data:image/png;base64,AA===',
+    'data:image/png;base64,AA"><script>alert(1)</script>',
+    'https://evil.test/fav.png',
+  ]) {
+    const m = model({ sites: [site('a.com', { favicon: bad, thumb: bad })] });
+    const out = String(renderCompare(m, opts()));
+    assert.doesNotMatch(out, /<img\b/, `blocked ${bad}`);
+    assert.match(out, /<span class="cmp-fav" aria-hidden="true">A<\/span>/);
+    assert.match(out, /<div class="cmp-thumb"><\/div>/);
+  }
+});
+
+test('compareDocument includes strict Content-Security-Policy meta tag', () => {
+  const doc = compareDocument(three(), opts(), { css: '' });
+  assert.ok(doc.includes('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; form-action \'none\'; base-uri \'none\';">'));
+});

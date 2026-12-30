@@ -176,3 +176,23 @@ test('library.html wires library-groups.css and the view toggle defaulting to By
   assert.match(html, /data-view="date"[^>]*aria-pressed="true"/);
   assert.match(html, /data-view="site"[^>]*aria-pressed="false"/);
 });
+
+test('cardHtml, siteCardHtml, setCardHtml and popup.js URL-encode reading and set ids', () => {
+  const tricky = 'a&b=1#x/y?z';
+  const enc = encodeURIComponent(tricky);
+  const sets = [{ id: tricky, name: 'Set', rounds: [{ readings: [{ id: tricky }] }] }];
+  const card = String(cardHtml({ ...base, id: tricky }, { selectable: true, sets }));
+  assert.ok(card.includes(`href="reading.html?id=${enc}"`), 'cardHtml encodes r.id');
+  assert.ok(card.includes(`href="compare.html?set=${enc}"`), 'cardHtml encodes s.id');
+
+  const site = siteSet([{ at: 1, state: 'done', readings: [{ url: 'https://a.com/', state: 'done', id: tricky }] }]);
+  const siteOut = String(siteCardHtml(site));
+  assert.ok(siteOut.includes(`href="reading.html?id=${enc}"`), 'siteCardHtml encodes e.id');
+
+  const setOut = String(setCardHtml({ id: tricky, name: 'Peers', urls: ['https://a.com/'], rounds: [] }));
+  assert.ok(setOut.includes(`href="compare.html?set=${enc}"`), 'setCardHtml encodes set.id');
+
+  const popupSrc = readFileSync(new URL('../extension/ui/popup.js', import.meta.url), 'utf8');
+  assert.match(popupSrc, /reading\.html\?id=\$\{encodeURIComponent\(s\.readingId\)\}&tab=\$\{encodeURIComponent\(s\.tabId\)\}/);
+  assert.match(popupSrc, /reading\.html\?id=\$\{encodeURIComponent\(msg\.readingId\)\}/);
+});

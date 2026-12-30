@@ -157,3 +157,21 @@ test('blockedReason: after plain requests, a start page that links to nothing or
   assert.equal(blockedReason({ blocked: false, linked: 0, start: page }, grouping, { via: 'tabs' }), null);
   assert.equal(blockedReason({ blocked: false, linked: 0, start: shell }, grouping, { via: 'tabs' }), null);
 });
+
+test('types.js parseStartUrl requires valid http(s) URL and rejects non-http or malformed inputs', async () => {
+  const { parseStartUrl } = await import('../extension/ui/types.js');
+  const { readFileSync } = await import('node:fs');
+  assert.equal(parseStartUrl('https://example.com/shop')?.hostname, 'example.com');
+  assert.equal(parseStartUrl('http://localhost:3000/')?.hostname, 'localhost');
+  assert.equal(parseStartUrl('HTTPS://Example.COM/a')?.href, 'https://example.com/a');
+  for (const bad of [
+    undefined, null, '', '   ', 'not-a-url', '://missing',
+    'file:///etc/passwd', 'chrome://settings', 'chrome-extension://abcdef/ui/library.html',
+    'javascript:alert(1)', 'data:text/html,hi', 'ftp://example.com/file',
+  ]) {
+    assert.equal(parseStartUrl(bad), null, `rejects ${String(bad)}`);
+  }
+  const src = readFileSync(new URL('../extension/ui/types.js', import.meta.url), 'utf8');
+  assert.match(src, /const parsed = parseStartUrl\(startUrl\);/);
+  assert.match(src, /async function findTypes[\s\S]*?if \(!parseStartUrl\(startUrl\)\)/);
+});

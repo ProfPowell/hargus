@@ -35,7 +35,7 @@ function setStatus(text, { error = false, link, progressTab } = {}) {
 }
 
 function showFinishing(s) {
-  const link = `reading.html?id=${s.readingId}&tab=${s.tabId}`;
+  const link = `reading.html?id=${encodeURIComponent(s.readingId)}&tab=${encodeURIComponent(s.tabId)}`;
   if (s.paused) return setStatus('Saved — lookups paused, open the reading to finish', { link });
   setStatus('Saved — finishing lookups in the reading tab', { link, progressTab: s.progressTabId });
 }
@@ -133,7 +133,7 @@ $('#record').addEventListener('click', async () => {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type !== 'harplus:progress' || msg.tabId !== tab?.id) return;
   if (msg.stage === 'done') {
-    setStatus('Reading saved', { link: `reading.html?id=${msg.readingId}` });
+    setStatus('Reading saved', { link: `reading.html?id=${encodeURIComponent(msg.readingId)}` });
     setBusy(false);
   } else if (msg.stage === 'error') {
     recording = false;

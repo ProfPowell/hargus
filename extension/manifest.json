@@ -7,6 +7,9 @@
   "minimum_chrome_version": "125",
   "permissions": ["debugger", "storage", "unlimitedStorage"],
   "host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; img-src 'self' data:; base-uri 'none'; frame-src 'none';"
+  },
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {
     "default_title": "HARgus — take a reading",

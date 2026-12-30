@@ -161,3 +161,104 @@ test('persistAndCleanup: cleanup failure does not make the save count as failed'
   const ok = await persistAndCleanup(async () => {}, async () => { throw new Error('idb'); });
   assert.equal(ok, true);
 });
+
+import { readFileSync } from 'node:fs';
+import { isProgressErrorForReading, mergeLatestAnnotations, decodePluginHash } from '../extension/ui/reading.js';
+import { validateRemoteUrl } from '../extension/ui/options.js';
+import { getIn, setIn } from '../extension/ui/paths.js';
+
+test('reading.js: isProgressErrorForReading guards by readingId and tabId', () => {
+  assert.equal(isProgressErrorForReading({ type: 'harplus:progress', tabId: 7, stage: 'error', readingId: 'r1' }, 7, 'r1'), true);
+  assert.equal(isProgressErrorForReading({ type: 'harplus:progress', tabId: 7, stage: 'error' }, 7, 'r1'), true, 'legacy message without readingId');
+  assert.equal(isProgressErrorForReading({ type: 'harplus:progress', tabId: 7, stage: 'error', readingId: 'other' }, 7, 'r1'), false, 'different capture on same tab ignored');
+  assert.equal(isProgressErrorForReading({ type: 'harplus:progress', tabId: 8, stage: 'error', readingId: 'r1' }, 7, 'r1'), false, 'different tab ignored');
+  assert.equal(isProgressErrorForReading({ type: 'harplus:progress', tabId: 7, stage: 'analyzing', readingId: 'r1' }, 7, 'r1'), false);
+  assert.equal(isProgressErrorForReading({ type: 'harplus:progress', tabId: null, stage: 'error' }, null, 'r1'), false);
+});
+
+test('reading.js: decodePluginHash handles valid hashes and never throws on malformed percent-encoding', () => {
+  assert.equal(decodePluginHash('#pd-a11y-basics'), 'pd-a11y-basics');
+  assert.equal(decodePluginHash('#p-css'), 'p-css');
+  assert.equal(decodePluginHash('#pd-my%20plugin'), 'pd-my plugin');
+  assert.equal(decodePluginHash('#overview'), null);
+  assert.equal(decodePluginHash('#%E0%A4%A'), null);
+  assert.equal(decodePluginHash('#pd-%ZZ'), null);
+});
+
+test('reading.js: mergeLatestAnnotations preserves notes and tags edited in another tab', () => {
+  const target = { log: { _harplus: { notes: 'old', tags: ['a'] } } };
+  const latest = { log: { _harplus: { notes: 'updated', tags: ['b', 'c'] } } };
+  mergeLatestAnnotations(target, latest);
+  assert.equal(target.log._harplus.notes, 'updated');
+  assert.deepEqual(target.log._harplus.tags, ['b', 'c']);
+  assert.notEqual(target.log._harplus.tags, latest.log._harplus.tags);
+  mergeLatestAnnotations(target, null);
+  assert.equal(target.log._harplus.notes, 'updated');
+});
+
+test('reading.js: prunes orphaned patches, handles wait timeout, reloads on rerun, and wraps I/O in try/catch', () => {
+  const src = readFileSync(new URL('../extension/ui/reading.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(hp\(\)\.analysis === 'done'\)\s*\{?\s*deleteViewsPatch\(id\)\.catch/);
+  assert.match(src, /if \(!resolved\) \{[\s\S]*?prog\.waitTimedOut = true;[\s\S]*?paintProgress\(\);[\s\S]*?return;/);
+  assert.match(src, /#rerun'\)[\s\S]*?const latest = await getReading\(id\)\.catch\(\(\) => null\);[\s\S]*?if \(latest\) reading = latest;/);
+  assert.match(src, /async function copyToClipboard[\s\S]*?try \{[\s\S]*?navigator\.clipboard\.writeText[\s\S]*?catch \{[\s\S]*?toast\('Copy failed'\)/);
+  assert.match(src, /notes-form[\s\S]*?try \{[\s\S]*?await saveReading\(reading\);[\s\S]*?catch \(err\) \{[\s\S]*?toast\(/);
+  assert.match(src, /#delete'\)[\s\S]*?try \{[\s\S]*?await deleteReading\(id\);[\s\S]*?catch \(err\) \{[\s\S]*?toast\(/);
+});
+
+test('options.js: validateRemoteUrl requires https except loopback hosts', () => {
+  assert.equal(validateRemoteUrl('https://plugin.example.com/run').ok, true);
+  assert.equal(validateRemoteUrl('http://localhost:8787/').ok, true);
+  assert.equal(validateRemoteUrl('http://LOCALHOST/hook').ok, true);
+  assert.equal(validateRemoteUrl('http://127.0.0.1:8787/run').ok, true);
+  assert.equal(validateRemoteUrl('http://[::1]:8787/').ok, true);
+
+  for (const bad of [
+    'http://example.com/plugin',
+    'http://10.0.0.5:8787/',
+    'http://localhost.evil.com/',
+    'http://127.0.0.1.evil.com/',
+    'http://0.0.0.0:8787/',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'ftp://example.com/x',
+    'not a url',
+    '',
+  ]) {
+    const res = validateRemoteUrl(bad);
+    assert.equal(res.ok, false, `rejects ${bad}`);
+    assert.ok(res.error && res.error.length > 0, `provides error message for ${bad}`);
+  }
+  assert.match(validateRemoteUrl('http://example.com/plugin').error, /https:\/\//);
+
+  const html = readFileSync(new URL('../extension/ui/options.html', import.meta.url), 'utf8');
+  assert.match(html, /id="remote-error"[^>]*role="alert"/);
+
+  const src = readFileSync(new URL('../extension/ui/options.js', import.meta.url), 'utf8');
+  assert.match(src, /function disarmWipe\(btn\)[\s\S]*?clearTimeout\(wipeTimer\);[\s\S]*?delete btn\.dataset\.armed;[\s\S]*?btn\.textContent = 'Delete all readings';/);
+  assert.match(src, /disarmWipe\(btn\);[\s\S]*?await deleteAll\(\);/);
+});
+
+test('paths.js: getIn and setIn reject __proto__, constructor, and prototype segments', () => {
+  const target = { nested: { a: 1 }, list: [{ enabled: true }] };
+  assert.equal(getIn(target, 'nested.a'), 1);
+  assert.equal(getIn(target, 'list.0.enabled'), true);
+  assert.equal(getIn(target, '__proto__'), undefined);
+  assert.equal(getIn(target, 'nested.__proto__'), undefined);
+  assert.equal(getIn(target, 'constructor'), undefined);
+  assert.equal(getIn(target, 'constructor.prototype'), undefined);
+  assert.equal(getIn(target, 'prototype'), undefined);
+  assert.equal(getIn(target, 'toString'), undefined);
+
+  setIn(target, '__proto__.polluted', true);
+  setIn(target, 'nested.__proto__.polluted', true);
+  setIn(target, 'constructor.prototype.polluted', true);
+  setIn(target, 'nested.constructor.polluted', true);
+  setIn(target, 'prototype.polluted', true);
+  setIn(target, 'a.prototype.b', true);
+  assert.equal(({}).polluted, undefined, 'Object.prototype must not be polluted');
+  assert.equal(Object.hasOwn(target, 'a'), false, 'partial path not created when forbidden segment present');
+
+  setIn(target, 'list.0.enabled', false);
+  assert.equal(target.list[0].enabled, false);
+});

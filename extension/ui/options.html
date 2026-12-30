@@ -100,11 +100,11 @@
 
     <section class="card">
       <h2>Remote plugins</h2>
-      <p class="note">Any HTTP endpoint that accepts a POST and returns <code>{ summary, findings, data }</code> becomes a plugin. See <code>docs/PLUGINS.md</code> and <code>examples/remote-lighthouse</code>.</p>
+      <p class="note">Any HTTPS endpoint (or plain HTTP on <code>localhost</code> / loopback) that accepts a POST and returns <code>{ summary, findings, data }</code> becomes a plugin. See <code>docs/PLUGINS.md</code> and <code>examples/remote-lighthouse</code>.</p>
       <div id="remotes"></div>
       <form id="remote-add" class="form-grid">
         <label>Name <input type="text" name="name" required placeholder="Lighthouse"></label>
-        <label>Endpoint URL <input type="url" name="url" required placeholder="http://localhost:8787/"></label>
+        <label>Endpoint URL <input type="url" name="url" required placeholder="https://example.com/plugin or http://localhost:8787/"></label>
         <label>Send
           <select name="send">
             <option value="summary">Target URL + readout</option>
@@ -116,6 +116,7 @@
         <label>Timeout (s) <input type="number" name="timeoutSec" value="120" min="5"></label>
         <div class="form-actions"><button class="btn primary" type="submit">Add remote plugin</button></div>
       </form>
+      <p id="remote-error" class="error" role="alert" aria-live="polite" hidden></p>
     </section>
 
     <section class="card">

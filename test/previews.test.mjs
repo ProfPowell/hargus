@@ -27,8 +27,14 @@ test('model: platform fallbacks and image choice', () => {
   assert.equal(bare.og.image, '');
   assert.equal(previewModel({ ...full, themeColor: 'red;}' }, { target }).themeColor, '');
   const remote = previewModel({ ...full, og: { ...full.og, 'og:image': 'https://cdn.s.test/og.jpg' } }, { target, interactive: true });
-  assert.equal(remote.og.image, 'https://cdn.s.test/og.jpg');
+  assert.equal(remote.og.image, '', 'never emits raw external http(s) URL into img src');
+  assert.equal(remote.og.imageUrl, 'https://cdn.s.test/og.jpg', 'keeps clean URL text for placeholder');
   assert.equal(previewModel({ ...full, og: { ...full.og, 'og:image': 'https://cdn.s.test/og.jpg' } }, { target, interactive: false }).og.image, '', 'export never loads remote images');
+  for (const mime of ['webp', 'png', 'jpeg', 'gif', 'avif']) {
+    const dataUrl = `data:image/${mime};base64,AAAA`;
+    assert.equal(previewModel(full, { target, ogImage: { thumb: dataUrl } }).og.image, dataUrl, `accepts ${mime} thumb`);
+    assert.equal(previewModel({ ...full, og: { ...full.og, 'og:image': dataUrl } }, { target }).og.image, dataUrl, `accepts direct ${mime} data URL`);
+  }
 });
 
 test('render: seven cards, truncation, escaping, no undefined', () => {
@@ -40,6 +46,8 @@ test('render: seven cards, truncation, escaping, no undefined', () => {
   assert.match(out, /WWW\.S\.TEST/, 'Facebook domain upper-cased');
   assert.match(out, /border-left-color:#2a7/);
   assert.match(out, /pv-noimg/);
+  assert.match(out, /https:\/\/www\.s\.test\/img\/og\.jpg/, 'shows clean URL placeholder when no captured thumbnail');
+  assert.doesNotMatch(out, /<img\b/, 'never emits external img load without captured thumbnail');
   assert.doesNotMatch(out, /undefined|NaN/);
 });
 
@@ -49,17 +57,27 @@ test('meta glance renders the previews from ctx', () => {
   assert.match(out, /src="data:image\/webp;base64,AAAA"/);
 });
 
-test('images fail closed: unsafe og:image, non-image thumb, undefined interactive', () => {
+test('images fail closed: unsafe og:image, non-image thumb, svg+xml, external URLs never reach img src', () => {
   const js = previewModel({ ...full, og: { ...full.og, 'og:image': 'javascript:alert(1)' } }, { target, interactive: true });
   assert.equal(js.og.image, '');
+  assert.equal(js.og.imageUrl, '');
+  const svg = previewModel({ ...full, og: { ...full.og, 'og:image': 'data:image/svg+xml;base64,PHN2Zz4=' } }, { target, interactive: true });
+  assert.equal(svg.og.image, '', 'svg+xml blocked in direct og:image');
+  assert.equal(previewModel(full, { target, ogImage: { thumb: 'data:image/svg+xml;base64,PHN2Zz4=' }, interactive: true }).og.image, '', 'svg+xml thumb blocked');
+  assert.equal(previewModel(full, { target, ogImage: { thumb: 'data:image/png;base64,"><script>' }, interactive: true }).og.image, '', 'invalid base64 thumb blocked');
   const badThumb = previewModel(full, { target, ogImage: { thumb: 'data:text/html;base64,AAAA' }, interactive: false });
   assert.equal(badThumb.og.image, '');
-  assert.equal(previewModel(full, { target, ogImage: { thumb: 'data:text/html;base64,AAAA' }, interactive: true }).og.image, 'https://www.s.test/img/og.jpg', 'bad thumb ignored, remote fallback');
-  const remoteThumb = previewModel(full, { target, ogImage: { thumb: 'https://evil.test/x.webp' }, interactive: false });
+  assert.equal(previewModel(full, { target, ogImage: { thumb: 'data:text/html;base64,AAAA' }, interactive: true }).og.image, '', 'bad thumb never falls back to external URL');
+  const remoteThumb = previewModel(full, { target, ogImage: { thumb: 'https://evil.test/x.webp' }, interactive: true });
   assert.equal(remoteThumb.og.image, '');
   const d = { ...full, og: { ...full.og, 'og:image': 'https://cdn.s.test/og.jpg' } };
-  const out = String(meta.glance({ status: 'ok', data: d }, h, { target, results: {} }));
-  assert.doesNotMatch(out, /<img/, 'undefined ctx.interactive loads no remote image');
+  const out = String(meta.glance({ status: 'ok', data: d }, h, { target, results: {}, interactive: true }));
+  assert.doesNotMatch(out, /<img\b/, 'interactive glance never emits external img tag');
+  // renderPreviews re-validates image src even on hand-built models
+  const m = previewModel(full, { target });
+  const forced = String(renderPreviews({ ...m, og: { ...m.og, image: 'https://evil.test/track.png' }, x: { ...m.x, image: 'data:image/svg+xml;base64,PHN2Zz4=' } }, h));
+  assert.doesNotMatch(forced, /<img\b/);
+  assert.match(forced, /pv-noimg/);
 });
 
 test('render: re-validates themeColor', () => {

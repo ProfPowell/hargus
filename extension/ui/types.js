@@ -18,6 +18,15 @@ import { toast } from './render.js';
 const $ = (s) => document.querySelector(s);
 const SINGLES_SHOWN = 6;
 
+/** Validate a reading's starting URL: must parse and use http: or https: with a hostname. */
+export function parseStartUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  let u;
+  try { u = new URL(rawUrl); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol) || !u.hostname) return null;
+  return u;
+}
+
 let site = null; // { reading, host, startUrl }: what discovery starts from, on either route
 let state = null; // { host, startUrl, capture, discovery, grouping, picks, shownSingles }
 let stopRequested = false;
@@ -147,13 +156,15 @@ async function main() {
   const hp = reading.log._harplus || {};
   if (hp.capture?.mode === 'record') { showBlocked('Open a single-page reading to find page types'); return; }
   const startUrl = hp.target?.finalUrl || hp.target?.url;
-  const host = new URL(startUrl).hostname;
+  const parsed = parseStartUrl(startUrl);
+  if (!parsed) { showBlocked('Page types can only be found for http:// or https:// pages.'); return; }
+  const host = parsed.hostname;
   $('#appbar-title').textContent = host;
   document.title = `Page types on ${host} — HARgus`;
 
-  site = { reading, host, startUrl };
+  site = { reading, host, startUrl: parsed.href };
   draw(discoveringHtml());
-  const html = await readStart({ reading, startUrl, fetchStart, sleep, gapMs: GAP_MS });
+  const html = await readStart({ reading, startUrl: parsed.href, fetchStart, sleep, gapMs: GAP_MS });
   if (!html && stopRequested) { showBlocked('Stopped before the starting page was read.'); return; }
   if (!html) { showBlocked(START_UNREADABLE, shouldOfferTabs({ startFailed: true, via: 'fetch' })); return; }
   await findTypes('fetch', html);
@@ -162,6 +173,7 @@ async function main() {
 // Discovery, read all one way (`via`: 'fetch' or 'tabs'), then the picker or the page saying why there is none.
 async function findTypes(via, startHtml) {
   const { reading, host, startUrl } = site;
+  if (!parseStartUrl(startUrl)) { showBlocked('Page types can only be found for http:// or https:// pages.'); return; }
   stopRequested = false;
   stopper = new AbortController();
   draw(discoveringHtml({ via }));
@@ -196,9 +208,6 @@ function failed(err) {
   draw(blockedHtml(`Finding page types failed: ${err?.message || err}`));
 }
 
-// Leaving the page closes the tab too.
-addEventListener('pagehide', () => { leaving = true; closeTab(); });
-
 function update(picks, focus) {
   if (picks === state.picks) return;
   state.picks = picks;
@@ -207,8 +216,14 @@ function update(picks, focus) {
 
 // Whether a mouse or touch press is under way, so leaving the rename box can wait until that press's click is done.
 let pressing = false;
-document.addEventListener('pointerdown', () => { pressing = true; }, true);
-for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => { pressing = false; }, true);
+
+if (typeof document !== 'undefined') {
+  // Leaving the page closes the tab too.
+  addEventListener('pagehide', () => { leaving = true; closeTab(); });
+
+  document.addEventListener('pointerdown', () => { pressing = true; }, true);
+  for (const t of ['pointerup', 'pointercancel']) document.addEventListener(t, () => { pressing = false; }, true);
+}
 
 // Run fn once the press under way has finished: after its click has reached every handler (window, bubbling), or
 // soon after the release when the press makes no click (released somewhere else).
@@ -285,42 +300,44 @@ async function record(btn) {
   btn.disabled = false;
 }
 
-$('#app').addEventListener('click', (e) => {
-  if (e.target.closest('#stop-discovery')) {
-    stopRequested = true;
-    e.target.closest('#stop-discovery').disabled = true;
-    stopper.abort(); // plain requests: the one under way ends now
-    closeTab(); // the tab route: the page being read ends now, not when it finishes loading
-    return;
-  }
-  const tabs = e.target.closest('#read-in-tabs');
-  if (tabs) { readInTabs(tabs); return; }
-  if (!state) return;
-  const rn = e.target.closest('[data-rename]');
-  if (rn) { startRename(rn); return; }
-  const rm = e.target.closest('[data-remove]');
-  if (rm) {
-    update(removeExample(state.picks, rm.dataset.remove, Number(rm.dataset.index)), `[data-add="${CSS.escape(rm.dataset.remove)}"], [data-change="${CSS.escape(rm.dataset.remove)}"]`);
-    return;
-  }
-  if (e.target.closest('#more-singles')) {
-    const first = state.shownSingles;
-    state.shownSingles = Infinity;
-    const next = state.picks.rows.filter((r) => r.group === 'single')[first];
-    renderPicker(next ? { focus: `[data-toggle="${CSS.escape(next.id)}"]` } : undefined);
-    return;
-  }
-  if (e.target.closest('#suggest-names')) { suggest(); return; }
-  const rec = e.target.closest('#record');
-  if (rec) record(rec);
-});
+if (typeof document !== 'undefined') {
+  $('#app').addEventListener('click', (e) => {
+    if (e.target.closest('#stop-discovery')) {
+      stopRequested = true;
+      e.target.closest('#stop-discovery').disabled = true;
+      stopper.abort(); // plain requests: the one under way ends now
+      closeTab(); // the tab route: the page being read ends now, not when it finishes loading
+      return;
+    }
+    const tabs = e.target.closest('#read-in-tabs');
+    if (tabs) { readInTabs(tabs); return; }
+    if (!state) return;
+    const rn = e.target.closest('[data-rename]');
+    if (rn) { startRename(rn); return; }
+    const rm = e.target.closest('[data-remove]');
+    if (rm) {
+      update(removeExample(state.picks, rm.dataset.remove, Number(rm.dataset.index)), `[data-add="${CSS.escape(rm.dataset.remove)}"], [data-change="${CSS.escape(rm.dataset.remove)}"]`);
+      return;
+    }
+    if (e.target.closest('#more-singles')) {
+      const first = state.shownSingles;
+      state.shownSingles = Infinity;
+      const next = state.picks.rows.filter((r) => r.group === 'single')[first];
+      renderPicker(next ? { focus: `[data-toggle="${CSS.escape(next.id)}"]` } : undefined);
+      return;
+    }
+    if (e.target.closest('#suggest-names')) { suggest(); return; }
+    const rec = e.target.closest('#record');
+    if (rec) record(rec);
+  });
 
-$('#app').addEventListener('change', (e) => {
-  if (!state) return;
-  const t = e.target;
-  if (t.dataset.toggle != null) update(toggle(state.picks, t.dataset.toggle));
-  else if (t.dataset.change != null) update(setExample(state.picks, t.dataset.change, Number(t.dataset.index), t.value));
-  else if (t.dataset.add != null) update(addExample(state.picks, t.dataset.add, t.value));
-});
+  $('#app').addEventListener('change', (e) => {
+    if (!state) return;
+    const t = e.target;
+    if (t.dataset.toggle != null) update(toggle(state.picks, t.dataset.toggle));
+    else if (t.dataset.change != null) update(setExample(state.picks, t.dataset.change, Number(t.dataset.index), t.value));
+    else if (t.dataset.add != null) update(addExample(state.picks, t.dataset.add, t.value));
+  });
 
-main().catch(failed);
+  main().catch(failed);
+}

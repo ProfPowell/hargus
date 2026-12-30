@@ -1642,3 +1642,59 @@ test('theme: polish invariants (tabular numerals, segmented control token, flush
   assert.match(css, /\.net-more button/);
   assert.match(css, /kbd \{[^}]*border-radius:/);
 });
+
+test('manifest.json declares explicit MV3 content_security_policy for extension_pages', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../extension/manifest.json', import.meta.url), 'utf8'));
+  assert.equal(
+    manifest.content_security_policy?.extension_pages,
+    "script-src 'self'; object-src 'none'; img-src 'self' data:; base-uri 'none'; frame-src 'none';",
+  );
+});
+
+test('standaloneDocument includes strict Content-Security-Policy meta tag', () => {
+  const doc = standaloneDocument(load(), getPlugins(), { css: '' });
+  assert.ok(doc.includes('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; form-action \'none\'; base-uri \'none\';">'));
+});
+
+test('screens pane: print chip detects print styles from css.media tuple arrays and legacy objects', () => {
+  const r = setA11y(withA11yViews());
+  r.log._harplus.capture.prefs = { mediaPrint: false };
+  r.log._harplus.capture.views.print = { ...r.log._harplus.capture.views.print, chrome: false, fixed: [] };
+  r.log._harplus.plugins.css = { id: 'css', name: 'CSS', status: 'ok', data: { media: [['(max-width: 600px)', 4], ['print', 2]] }, findings: [], summary: [] };
+  assert.deepEqual(chipsOf(screens(renderReport(r, getPlugins())), 'Print'), ['good:clean']);
+
+  r.log._harplus.plugins.css.data.media = [['(max-width: 600px)', 4]];
+  assert.deepEqual(chipsOf(screens(renderReport(r, getPlugins())), 'Print'), ['poor:no print styles']);
+
+  r.log._harplus.plugins.css.data.media = { 'only print': 1 };
+  assert.deepEqual(chipsOf(screens(renderReport(r, getPlugins())), 'Print'), ['good:clean']);
+});
+
+test('requestDetail bodyPanel: allows strict raster base64 images and blocks svg+xml and malformed payloads', () => {
+  for (const mime of ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif', 'image/png; charset=binary']) {
+    const r = load();
+    r.log.entries[0].response.content = { mimeType: mime, encoding: 'base64', text: PNG };
+    const out = String(requestDetail(r, 0));
+    const expectedMime = mime.split(';')[0];
+    assert.match(out, new RegExp(`<img src="data:${expectedMime};base64,${PNG}"`), mime);
+  }
+  for (const bad of [
+    { mimeType: 'image/svg+xml', encoding: 'base64', text: 'PHN2Zz4=' },
+    { mimeType: 'image/x-icon', encoding: 'base64', text: PNG },
+    { mimeType: 'image/png', encoding: 'base64', text: '"><script>alert(1)</script>' },
+    { mimeType: 'image/png', encoding: 'base64', text: 'AAA===' },
+    { mimeType: 'image/png;foo=bar', encoding: 'base64', text: PNG },
+  ]) {
+    const r = load();
+    r.log.entries[0].response.content = bad;
+    const out = String(requestDetail(r, 0));
+    assert.doesNotMatch(out, /<img\b/, JSON.stringify(bad));
+    assert.doesNotMatch(out, /<script/i, JSON.stringify(bad));
+  }
+  // Plain-text SVG renders safely escaped inside <pre>, never as <img>
+  const rSvg = load();
+  rSvg.log.entries[0].response.content = { mimeType: 'image/svg+xml', text: '<svg onload=alert(1)>' };
+  const svgOut = String(requestDetail(rSvg, 0));
+  assert.doesNotMatch(svgOut, /<img\b|<svg onload/);
+  assert.match(svgOut, /&lt;svg onload=alert\(1\)&gt;/);
+});

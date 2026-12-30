@@ -8,7 +8,7 @@ import { formatMetric } from '../core/metrics.js';
 import { siteLabel } from '../core/compare.js';
 import { AREAS, status } from '../core/score.js';
 
-const isImg = (s) => /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(String(s || ''));
+const isImg = (s) => /^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(String(s || ''));
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const listAnd = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const STAR = raw('<span class="cmp-star">★<span class="sr-only"> winner</span></span>');
@@ -247,6 +247,7 @@ export function compareDocument(model, opts = {}, { css = '', fonts = {} } = {})
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="HARgus">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none';">
 <title>${esc(title)}</title>
 <style>${inlineAssets(css, fonts)}</style>
 </head>

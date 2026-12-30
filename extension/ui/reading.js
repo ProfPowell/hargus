@@ -17,12 +17,12 @@ import { markDetails, CATEGORY } from '../core/page-map.js';
 import { lcpPath, clampWindow, zoomAt, timelineModel } from './waterfall.js';
 
 const $ = (s) => document.querySelector(s);
-const params = new URLSearchParams(location.search);
+const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
 let id = params.get('id');
 const captureTab = params.has('capture') ? Number(params.get('capture')) : null;
 const sourceTab = params.has('tab') ? Number(params.get('tab')) : captureTab;
 const closeWhenDone = params.get('close') === '1'; // a list recording's reading tab closes itself once analysed
-const prog = { note: '', host: '', steps: [], plugins: [], startedAt: null, error: '', active: false };
+const prog = { note: '', host: '', steps: [], plugins: [], startedAt: null, error: '', active: false, waitTimedOut: false };
 let ticker = null;
 const state = { issues: { sev: new Set(SEVERITIES), area: '', source: '', group: 'severity', q: '' }, netQ: '', netType: '', netParty: '', netSort: { key: 'index', dir: 'asc' }, netLimit: NET_PAGE, netOpen: null, netPath: false, netGroups: false, netOpenGroups: new Set(), netWindow: null, netTab: null };
 let reading;
@@ -38,7 +38,7 @@ let paintedKey = null;
 
 function structureKey() {
   return JSON.stringify([
-    prog.host, prog.startedAt, prog.error, prog.note,
+    prog.host, prog.startedAt, prog.error, prog.note, prog.waitTimedOut,
     prog.steps.map((x) => [x.stage, x.text, x.end != null]),
     prog.plugins.map((x) => [x.id, x.status, x.text || '']),
   ]);
@@ -57,7 +57,7 @@ function paintProgress() {
   const key = structureKey();
   if (key !== paintedKey) {
     paintedKey = key;
-    $('#app').innerHTML = String(renderProgress({ ...prog, now: Date.now(), retry: captureTab != null }));
+    $('#app').innerHTML = String(renderProgress({ ...prog, now: Date.now(), retry: captureTab != null || !!prog.waitTimedOut }));
     document.title = `${prog.error ? 'Failed' : 'Reading'} ${prog.host || ''} — HARgus`;
     announce();
   }
@@ -129,9 +129,42 @@ async function followCapture() {
   applyStatus(st?.status);
 }
 
+/** True when a `harplus:progress` error message belongs to this reading's tab and readingId (if present). */
+export function isProgressErrorForReading(msg, tabId, readingId) {
+  return msg?.type === 'harplus:progress' && tabId != null && msg.tabId === tabId && msg.stage === 'error'
+    && (!msg.readingId || msg.readingId === readingId);
+}
+
+/** Merge notes and tags from the latest stored reading so edits in another tab are not clobbered on save. */
+export function mergeLatestAnnotations(target, latest) {
+  const dst = target?.log?._harplus;
+  const src = latest?.log?._harplus;
+  if (!dst || !src) return target;
+  if (src.notes !== undefined) dst.notes = src.notes;
+  if (Array.isArray(src.tags)) dst.tags = [...src.tags];
+  return target;
+}
+
+/** Decode a plugin hash (`#pd-...` or `#p-...`) safely, returning null on malformed percent-encoding. */
+export function decodePluginHash(hash) {
+  let targetId;
+  try { targetId = decodeURIComponent(String(hash ?? '').slice(1)); } catch { return null; }
+  return /^pd?-/.test(targetId) ? targetId : null;
+}
+
+async function syncLatestNotes() {
+  if (!id || !reading) return;
+  const latest = await getReading(id).catch(() => null);
+  mergeLatestAnnotations(reading, latest);
+}
+
 /** Resolves when the reading has its views (merged into `reading`), or undefined when nothing is pending.
  *  Never rejects: plugins held for views must always get to run. */
 function viewsReady(signal) {
+  if (hp().analysis === 'done') {
+    deleteViewsPatch(id).catch(() => {});
+    return undefined;
+  }
   if (!hp().capture?.viewsPending) return undefined;
   return waitForViews({
     signal,
@@ -140,7 +173,7 @@ function viewsReady(signal) {
     subscribe: (fn) => {
       const onMsg = (msg) => {
         if (msg?.type === 'harplus:views' && msg.readingId === id) fn({ kind: 'views' });
-        else if (msg?.type === 'harplus:progress' && msg.tabId === sourceTab && msg.stage === 'error') fn({ kind: 'error', text: msg.text });
+        else if (isProgressErrorForReading(msg, sourceTab, id)) fn({ kind: 'error', text: msg.text });
       };
       chrome.runtime.onMessage.addListener(onMsg);
       return () => chrome.runtime.onMessage.removeListener(onMsg);
@@ -153,7 +186,9 @@ function viewsReady(signal) {
 /** While views are pending, keep the capture's progress steps (incl. "views") painted. Returns a stopper. */
 function followViewsProgress() {
   if (!hp().capture?.viewsPending || sourceTab == null) return () => {};
-  const onMsg = (msg) => { if (msg?.type === 'harplus:progress' && msg.tabId === sourceTab) applyStatus(msg); };
+  const onMsg = (msg) => {
+    if (msg?.type === 'harplus:progress' && msg.tabId === sourceTab && (!msg.readingId || msg.readingId === id)) applyStatus(msg);
+  };
   if (!followingCapture) {
     chrome.runtime.onMessage.addListener(onMsg);
     chrome.runtime.sendMessage({ type: 'harplus:status', tabId: sourceTab }).then((st) => applyStatus(st?.status), () => {});
@@ -204,6 +239,7 @@ async function finishAnalysis({ notify }) {
       },
     });
     await views; // plugins that need no views don't wait for them; the reading must still get its patch (never rejects)
+    await syncLatestNotes();
     stampTiming(analysisStart);
     hp().analysis = 'done';
     await saveReading(reading); // throws → the catch saves again; the patch is only deleted after a save resolves
@@ -215,6 +251,7 @@ async function finishAnalysis({ notify }) {
   } catch (e) {
     failed = true;
     await settleViewsAfterFailure(reading, () => getViewsPatch(id));
+    await syncLatestNotes();
     stampTiming(analysisStart);
     hp().analysis = 'done';
     // Delete the patch only once a save has landed; if none did, the next open merges it from the store.
@@ -232,15 +269,17 @@ async function finishAnalysis({ notify }) {
 async function waitForOtherTab() {
   prog.host ||= hp().target?.host || '';
   prog.error = '';
+  prog.waitTimedOut = false;
   prog.note = 'Being finished in another tab — this page will update when it is done.';
   showProgress();
   const deadline = Date.now() + 5 * 60 * 1000;
+  let resolved = false;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 2000));
     const rec = await getIndexRecord(id).catch(() => null);
     if (rec && !rec.pending) {
       const fresh = await getReading(id).catch(() => null);
-      if (fresh) { reading = fresh; break; }
+      if (fresh && fresh.log._harplus.analysis !== 'pending') { reading = fresh; resolved = true; break; }
     }
     // The tab holding the lock may have died: take over if the lock is free and the reading still pending.
     const took = await navigator.locks.request(`harplus-analysis:${id}`, { ifAvailable: true }, async (lock) => {
@@ -256,9 +295,18 @@ async function waitForOtherTab() {
       return false;
     });
     if (took === true) return;
-    if (took === 'loaded') break;
+    if (took === 'loaded') { resolved = true; break; }
+  }
+  if (!resolved) {
+    prog.waitTimedOut = true;
+    prog.error = 'Analysis is still running in another tab (timed out after 5 minutes). Check the other tab or try again.';
+    prog.note = 'This reading has not finished analysis yet.';
+    paintProgress();
+    return;
   }
   prog.note = '';
+  prog.waitTimedOut = false;
+  if (hp().analysis === 'done') deleteViewsPatch(id).catch(() => {});
   hideProgress();
   render();
 }
@@ -275,8 +323,11 @@ async function openReading() {
       if (lock) return finishAnalysis({ notify: true });
       return waitForOtherTab();
     });
+  } else {
+    if (hp().analysis === 'done') deleteViewsPatch(id).catch(() => {});
+    hideProgress();
+    render();
   }
-  else { hideProgress(); render(); }
 }
 
 /* --------------------------------------------------------------- render */
@@ -587,24 +638,63 @@ function openDialog(title, body) {
 
 /* --------------------------------------------------------------- events */
 
+/**
+ * A link to #reading-health or #reading-health-detail (the status strip's "N views skipped") opens that disclosure.
+ * The export has no script: there Chrome opens it itself, because the strip targets content inside the details.
+ */
+const HEALTH_HASHES = ['#reading-health', '#reading-health-detail'];
+function openHealth() {
+  if (HEALTH_HASHES.includes(location.hash)) document.getElementById('reading-health')?.setAttribute('open', '');
+}
+
+/**
+ * A link to a plugin's data (#pd-<id>, its body, or #p-<id>, the details itself) opens that closed disclosure.
+ * In the export Chrome does this itself for #pd-<id>, because the fragment targets content inside the details.
+ */
+function openPlugin(hash = location.hash) {
+  const targetId = decodePluginHash(hash);
+  if (!targetId) return;
+  const d = document.getElementById(targetId)?.closest('details.plugin');
+  if (d && !d.open) d.open = true;
+}
+
+async function copyToClipboard(text, okMessage) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(okMessage);
+  } catch {
+    toast('Copy failed');
+  }
+}
+
+function wireEvents() {
 document.addEventListener('click', async (ev) => {
   const t = ev.target;
-  if (t.closest('#retry') && captureTab != null) {
-    prog.error = '';
-    prog.steps = [];
-    prog.startedAt = Date.now();
-    paintProgress();
-    const tabId = (await chrome.tabs.getCurrent())?.id;
-    const reply = await chrome.runtime.sendMessage({ type: 'harplus:capture', tabId: captureTab, options: { progressTab: tabId } }).catch(() => null);
-    if (reply?.error) { prog.error = reply.error; paintProgress(); }
-    return;
+  if (t.closest('#retry')) {
+    if (prog.waitTimedOut && id) {
+      prog.waitTimedOut = false;
+      prog.error = '';
+      prog.note = '';
+      openReading().catch((e) => { prog.error = e.message; paintProgress(); });
+      return;
+    }
+    if (captureTab != null) {
+      prog.error = '';
+      prog.steps = [];
+      prog.startedAt = Date.now();
+      paintProgress();
+      const tabId = (await chrome.tabs.getCurrent())?.id;
+      const reply = await chrome.runtime.sendMessage({ type: 'harplus:capture', tabId: captureTab, options: { progressTab: tabId } }).catch(() => null);
+      if (reply?.error) { prog.error = reply.error; paintProgress(); }
+      return;
+    }
   }
   const act = t.closest('button[data-act]');
   if (act && (act.dataset.act === 'copy-md' || act.dataset.act === 'copy-urls')) {
     const issue = allIssues(scores).find((i) => i.key === act.dataset.key);
     if (!issue) return;
     const text = act.dataset.act === 'copy-md' ? issueMarkdown(issue) : issueUrls(issue);
-    await navigator.clipboard.writeText(text).then(() => toast(act.dataset.act === 'copy-md' ? 'Issue copied' : 'URLs copied'), () => toast('Copy failed'));
+    await copyToClipboard(text, act.dataset.act === 'copy-md' ? 'Issue copied' : 'URLs copied');
     return;
   }
   const place = t.closest('a.place-code[data-entry]');
@@ -618,7 +708,7 @@ document.addEventListener('click', async (ev) => {
   }
   const copy = t.closest('[data-copy]');
   if (copy) {
-    await navigator.clipboard.writeText(copy.getAttribute('data-copy')).then(() => toast('Copied'), () => toast('Copy failed'));
+    await copyToClipboard(copy.getAttribute('data-copy'), 'Copied');
     return;
   }
   const pmIcon = t.closest('.pm-mark .pm-icon');
@@ -717,7 +807,7 @@ document.addEventListener('click', async (ev) => {
     if (kind === 'markdown') download(`${stem}.md`, toMarkdown(reading), 'text/markdown');
     if (kind === 'punchlist' && exp.getAttribute('aria-disabled') === 'true') toast(punchListBlocker(reading));
     else if (kind === 'punchlist') download(`${stem}.punchlist.md`, punchMarkdown(reading, punchItems(reading, { plugins })), 'text/markdown');
-    if (kind === 'copy') { await navigator.clipboard.writeText(toMarkdown(reading)); toast('Brief copied'); }
+    if (kind === 'copy') await copyToClipboard(toMarkdown(reading), 'Brief copied');
   }
 });
 
@@ -890,31 +980,19 @@ document.addEventListener('submit', async (ev) => {
   if (ev.target.id !== 'notes-form') return;
   ev.preventDefault();
   const f = new FormData(ev.target);
+  const prevTags = hp().tags;
+  const prevNotes = hp().notes;
   hp().tags = String(f.get('tags') || '').split(',').map((s) => s.trim()).filter(Boolean);
   hp().notes = String(f.get('notes') || '');
-  await saveReading(reading);
-  toast('Notes saved');
+  try {
+    await saveReading(reading);
+    toast('Notes saved');
+  } catch (err) {
+    hp().tags = prevTags;
+    hp().notes = prevNotes;
+    toast(`Could not save notes: ${err?.message || 'storage error'}`);
+  }
 });
-
-/**
- * A link to #reading-health or #reading-health-detail (the status strip's "N views skipped") opens that disclosure.
- * The export has no script: there Chrome opens it itself, because the strip targets content inside the details.
- */
-const HEALTH_HASHES = ['#reading-health', '#reading-health-detail'];
-function openHealth() {
-  if (HEALTH_HASHES.includes(location.hash)) document.getElementById('reading-health')?.setAttribute('open', '');
-}
-
-/**
- * A link to a plugin's data (#pd-<id>, its body, or #p-<id>, the details itself) opens that closed disclosure.
- * In the export Chrome does this itself for #pd-<id>, because the fragment targets content inside the details.
- */
-function openPlugin(hash = location.hash) {
-  const id = decodeURIComponent(String(hash).slice(1));
-  if (!/^pd?-/.test(id)) return;
-  const d = document.getElementById(id)?.closest('details.plugin');
-  if (d && !d.open) d.open = true;
-}
 
 window.addEventListener('hashchange', () => { markActive(); syncShown(); revealIssue(); openHealth(); openPlugin(); });
 // Clicking the link again when the hash is already set fires no hashchange: open it here too.
@@ -942,24 +1020,38 @@ $('#rerun').addEventListener('click', async () => {
   prog.startedAt = Date.now();
   await navigator.locks.request(`harplus-analysis:${id}`, { ifAvailable: true }, async (lock) => {
     if (!lock) { toast('Already being finished in another tab'); return; }
+    const latest = await getReading(id).catch(() => null);
+    if (latest) reading = latest;
     await finishAnalysis({ notify: false });
   });
 });
 
+let deleteTimer = null;
 $('#delete').addEventListener('click', async () => {
   if (!id) return;
   const btn = $('#delete');
   if (!btn.dataset.armed) {
     btn.dataset.armed = '1';
     btn.textContent = 'Confirm delete';
-    setTimeout(() => { delete btn.dataset.armed; btn.textContent = 'Delete'; }, 4000);
+    clearTimeout(deleteTimer);
+    deleteTimer = setTimeout(() => { delete btn.dataset.armed; btn.textContent = 'Delete'; deleteTimer = null; }, 4000);
     return;
   }
-  await deleteReading(id);
-  location.href = 'library.html';
+  clearTimeout(deleteTimer);
+  deleteTimer = null;
+  delete btn.dataset.armed;
+  btn.textContent = 'Delete';
+  try {
+    await deleteReading(id);
+    location.href = 'library.html';
+  } catch (err) {
+    toast(`Could not delete reading: ${err?.message || 'storage error'}`);
+  }
 });
+}
 
 async function init() {
+  wireEvents();
   settings = await getSettings();
   plugins = getPlugins(settings);
   if (captureTab != null && !id) {
@@ -974,4 +1066,4 @@ async function init() {
   await openReading();
 }
 
-init();
+if (typeof document !== 'undefined') init();

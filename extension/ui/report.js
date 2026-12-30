@@ -787,11 +787,18 @@ function wirePanel(e) {
   return html`<div class="wire"><pre aria-label="Request">${w.request.map(wireLine)}</pre><pre aria-label="Response">${w.response.map(wireLine)}</pre></div>`;
 }
 
+const RASTER_IMAGE_MIME = /^(image\/(?:png|jpeg|webp|gif|avif))(?:\s*;\s*charset=[a-z0-9._-]+)?$/i;
+const STRICT_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
 function bodyPanel(e) {
   const c = e.response.content || {};
   let body = '';
-  if (c.text && c.encoding === 'base64' && /^image\//.test(c.mimeType)) body = html`<img src="data:${c.mimeType};base64,${c.text}" alt="Response image" style="max-width:100%">`;
-  else if (c.text && c.encoding !== 'base64') body = html`<pre class="json">${c.text.slice(0, 100_000)}${c.text.length > 100_000 ? '\n… (truncated)' : ''}</pre>`;
+  const mimeMatch = typeof c.mimeType === 'string' && c.mimeType.trim().match(RASTER_IMAGE_MIME);
+  if (mimeMatch && c.encoding === 'base64' && typeof c.text === 'string' && STRICT_BASE64.test(c.text)) {
+    body = html`<img src="data:${mimeMatch[1].toLowerCase()};base64,${c.text}" alt="Response image" style="max-width:100%">`;
+  } else if (c.text && c.encoding !== 'base64') {
+    body = html`<pre class="json">${c.text.slice(0, 100_000)}${c.text.length > 100_000 ? '\n… (truncated)' : ''}</pre>`;
+  }
   return html`${e.request.postData?.text ? h.sub('Request body', html`<pre class="json">${e.request.postData.text}</pre>`) : ''}
     ${body ? h.sub('Response body', body) : ''}`;
 }
@@ -927,7 +934,9 @@ function a11yChips(id, m, baseM, { verdict, prefs = {}, css = {} } = {}) {
     text = ok ? 'clean' : 'no contrast styles';
   } else if (id === 'print') {
     const overlays = Array.isArray(m.fixed) ? m.fixed.length : 0;
-    const printStyles = !!prefs.mediaPrint || Object.keys(css.media || {}).some((k) => /\bprint\b/i.test(k));
+    const printStyles = !!prefs.mediaPrint || (Array.isArray(css.media)
+      ? css.media.some((entry) => /\bprint\b/i.test(String(Array.isArray(entry) ? entry[0] : entry ?? '')))
+      : Object.keys(css.media || {}).some((k) => /\bprint\b/i.test(k)));
     const issues = [m.chrome ? 'site chrome prints' : '', overlays ? `${overlays} overlay${overlays === 1 ? '' : 's'}` : '', printStyles ? '' : 'no print styles'].filter(Boolean);
     ok = !issues.length;
     text = issues.join(', ') || 'clean';
@@ -1064,6 +1073,7 @@ export function standaloneDocument(reading, plugins, { css = '', scores, setting
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="HARgus">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none';">
 <title>${esc(title)}</title>
 <style>${safeCss}</style>
 </head>
