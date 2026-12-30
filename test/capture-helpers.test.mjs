@@ -541,31 +541,29 @@ test('#17: CSS.escape is applied to ids and classes in measureView vpath() and f
   }
 });
 
-test('S14: translatedViews uses isolated world with userGesture when Translator is in isolated world, and main world without userGesture otherwise', async () => {
-  for (const hasIsolatedTranslator of [true, false]) {
-    const views = new Proxy({}, { get: (_, k) => k === 'translated-de' });
-    const s = new CaptureSession(1, { mode: 'snapshot', views });
-    const calls = [];
-    s.send = async () => ({});
-    s.shoot = async () => [{ kind: 'viewport', view: 'translated-de', data: 'AA==' }];
-    s.evaluate = async (fn, args, world, opts) => {
-      calls.push({ name: fn.name || 'anon', world, opts });
-      if (!fn.name) return { lang: 'en', hasTranslator: hasIsolatedTranslator };
-      if (fn.name === 'translatePage') return { translated: 5, eligible: 5 };
-      if (fn.name === 'viewProbe') return { ok: true, detail: '100% of text translated' };
-      if (fn.name === 'leftoverText') return { count: 0, examples: [], causes: {}, source: 'en' };
-      if (fn.name === 'measureView') return { text: 10 };
-      return true;
-    };
-    const patch = await s.captureViews({ log: { _harplus: {} } });
-    const tp = calls.find((c) => c.name === 'translatePage');
-    const vp = calls.find((c) => c.name === 'viewProbe');
-    const rt = calls.find((c) => c.name === 'restoreTranslation');
-    const expectedWorld = hasIsolatedTranslator ? 'isolated' : 'main';
-    assert.equal(tp.world, expectedWorld);
-    assert.equal(tp.opts?.userGesture, hasIsolatedTranslator, `userGesture=${hasIsolatedTranslator} for world=${expectedWorld}`);
-    assert.equal(vp.world, expectedWorld);
-    assert.equal(rt.world, expectedWorld);
-    assert.equal(patch.capture.translation['translated-de'].status, 'ok');
-  }
+test('S14: translatedViews always runs in isolated world (with userGesture on translatePage) and never falls back to main world', async () => {
+  const views = new Proxy({}, { get: (_, k) => k === 'translated-de' });
+  const s = new CaptureSession(1, { mode: 'snapshot', views });
+  const calls = [];
+  s.send = async () => ({});
+  s.shoot = async () => [{ kind: 'viewport', view: 'translated-de', data: 'AA==' }];
+  s.evaluate = async (fn, args, world, opts) => {
+    calls.push({ name: fn.name || 'anon', world, opts });
+    if (!fn.name) return 'en';
+    if (fn.name === 'translatePage') return { translated: 5, eligible: 5 };
+    if (fn.name === 'viewProbe') return { ok: true, detail: '100% of text translated' };
+    if (fn.name === 'leftoverText') return { count: 0, examples: [], causes: {}, source: 'en' };
+    if (fn.name === 'measureView') return { text: 10 };
+    return true;
+  };
+  const patch = await s.captureViews({ log: { _harplus: {} } });
+  const tp = calls.find((c) => c.name === 'translatePage');
+  const vp = calls.find((c) => c.name === 'viewProbe');
+  const rt = calls.find((c) => c.name === 'restoreTranslation');
+  assert.ok(calls.every((c) => c.world === 'isolated'), `no call uses main world: ${JSON.stringify(calls)}`);
+  assert.equal(tp.world, 'isolated');
+  assert.equal(tp.opts?.userGesture, true);
+  assert.equal(vp.world, 'isolated');
+  assert.equal(rt.world, 'isolated');
+  assert.equal(patch.capture.translation['translated-de'].status, 'ok');
 });

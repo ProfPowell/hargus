@@ -380,14 +380,11 @@ export async function translatedViews(session, view, { want, skipped, checks, pa
   const started = Date.now();
   const translation = (patch.capture.translation = {});
   let htmlLang = null;
-  let translateWorld = 'isolated';
   if (TRANSLATED_VIEWS.some(({ id }) => want[id] !== false)) {
-    const info = await withTimeout(
-      session.evaluate(() => ({ lang: document.documentElement.getAttribute('lang'), hasTranslator: typeof Translator !== 'undefined' && typeof Translator.create === 'function' }), null, 'isolated'),
+    htmlLang = await withTimeout(
+      session.evaluate(() => document.documentElement.getAttribute('lang'), null, 'isolated'),
       3000, 'page language',
     ).catch(() => null);
-    htmlLang = info?.lang ?? null;
-    translateWorld = info?.hasTranslator ? 'isolated' : 'main';
   }
   const source = primary(htmlLang) || 'en';
   let bail = null;
@@ -422,21 +419,21 @@ export async function translatedViews(session, view, { want, skipped, checks, pa
         if (rtl) { await session.evaluate(flipDir, true, 'isolated'); live(); }
         // create() may download the model (about 80 MB, first time only); the report cannot tell, so it says "may".
         session.report('views', `${label} view — may download the translation model (first time only)`);
-        // Never grant userGesture: true in the main world where page-controlled prototypes could abuse activation.
-        await session.evaluate(translatePage, { source, target: lang, timeoutMs, budgetMs, totalMs }, translateWorld, { userGesture: translateWorld === 'isolated' });
+        // Always run in the isolated world so page-controlled main-world prototypes never receive user activation.
+        await session.evaluate(translatePage, { source, target: lang, timeoutMs, budgetMs, totalMs }, 'isolated', { userGesture: true });
         live();
         session.report('views', `${label} view`);
         await settled(1000);
         live();
-        const got = await checked(probe('translated', lang, translateWorld), () => grab(id, live), live);
+        const got = await checked(probe('translated', lang, 'isolated'), () => grab(id, live), live);
         live();
-        leftovers = await withTimeout(session.evaluate(leftoverText, null, translateWorld), 5000, 'leftovers').catch(() => null);
+        leftovers = await withTimeout(session.evaluate(leftoverText, null, 'isolated'), 5000, 'leftovers').catch(() => null);
         live();
         return got;
       },
       restore: async () => {
         try {
-          await session.evaluate(restoreTranslation, null, translateWorld);
+          await session.evaluate(restoreTranslation, null, 'isolated');
         } finally {
           if (rtl) await session.evaluate(flipDir, false, 'isolated');
         }

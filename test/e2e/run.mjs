@@ -202,6 +202,22 @@ async function main() {
     const extUrl = (p) => `chrome-extension://${extId}/${p}`;
     log('extension loaded', extId);
 
+    // Test-only isolated-world hook: capture runs translatedViews in the 'harplus' isolated world, where
+    // Playwright's addInitScript does not reach. Wrapping sendCommand here lets E2E seed FAKE_TRANSLATOR /
+    // NO_TRANSLATOR into newly created isolated worlds with zero test branches in extension code.
+    await sw.evaluate(() => {
+      const orig = chrome.debugger.sendCommand.bind(chrome.debugger);
+      globalThis.__e2eWorldInit = new Map();
+      chrome.debugger.sendCommand = async (target, method, params = {}) => {
+        const res = await orig(target, method, params);
+        if (method === 'Page.createIsolatedWorld' && res?.executionContextId != null) {
+          const src = globalThis.__e2eWorldInit.get(target?.tabId);
+          if (src) await orig(target, 'Runtime.evaluate', { contextId: res.executionContextId, expression: src });
+        }
+        return res;
+      };
+    });
+
     const page = await context.newPage();
     page.on('pageerror', (e) => { if (!/e2e uncaught/.test(e.message)) errors.push(`site: ${e.message}`); });
     await page.addInitScript(FAKE_TRANSLATOR);
@@ -209,6 +225,7 @@ async function main() {
     await page.waitForLoadState('load');
     const tabId = await sw.evaluate(async (pattern) => (await chrome.tabs.query({ url: pattern }))[0]?.id, `${base}/*`);
     assert.ok(tabId, 'found the test tab');
+    await sw.evaluate(([t, s]) => globalThis.__e2eWorldInit.set(t, s), [tabId, `(${FAKE_TRANSLATOR})()`]);
 
     // Settings for the run: keep lookups on (they hit the local site / skip private IPs). Load coverage is on
     // explicitly, so the coverage check passes whatever the default is. HTML and CSS validation are opt-in by
@@ -1319,6 +1336,7 @@ async function main() {
     assert.equal(await fbPage.evaluate(() => typeof globalThis.Translator), 'undefined', 'no Translator in the fallback tab');
     const fbTab = await sw.evaluate(async (u) => (await chrome.tabs.query({ url: u })).find((t) => t.url.includes('fallback=1'))?.id, `${base}/*`);
     assert.ok(fbTab && fbTab !== tabId, 'found the fallback tab');
+    await sw.evaluate(([t, s]) => globalThis.__e2eWorldInit.set(t, s), [fbTab, `(${NO_TRANSLATOR})()`]);
     const onlyIntl = { ...onlySpacing, spacing: false, rtl: true, pseudo: true, ...Object.fromEntries(TRANSLATED.map((v) => [v, true])) };
     const idFb = await sw.evaluate(([t, views]) => globalThis.harplus.capture(t, { mode: 'snapshot', views }), [fbTab, onlyIntl]);
     const rFb = await waitDone(idFb);

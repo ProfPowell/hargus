@@ -64,7 +64,7 @@ API):
 
 - `capture-cdp.js` — device/throttle presets, CDP emulation, child-target handling, body fetching, script injection and page evaluation (defaults to isolated worlds via `Page.createIsolatedWorld` for main and cross-origin frames, and honours `userGesture` only in isolated worlds).
 - `capture-screenshots.js` — viewport, thumbnail and full-page screenshot capture plus pixel stats decoding.
-- `capture-views.js`, `capture-view-probes.js`, `capture-view-mutators.js` — extra-views orchestration, isolated-world layout/measurement/self-check probes and reversible DOM mutators (paired with `translate-view.js` for on-device Chrome translation, which falls back to the main world without `userGesture` only when isolated `Translator` is unavailable).
+- `capture-views.js`, `capture-view-probes.js`, `capture-view-mutators.js` — extra-views orchestration, isolated-world layout/measurement/self-check probes and reversible DOM mutators (paired with `translate-view.js`, which runs on-device Chrome translation in the isolated world so page scripts never receive user activation).
 - `capture-focus.js` — focus-ring probe and keyboard Tab walk (paired with `keyboard-walk.js`).
 - `capture-coverage.js` — CDP V8 JavaScript and CSS rule load coverage.
 - `capture-runs.js` — multi-run timing orchestration (1 / 3 / 5 runs).
