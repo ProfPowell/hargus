@@ -8,7 +8,7 @@ import { resultArea } from './score.js';
 import { CAPTURE_DEFAULTS, THROTTLE_WORD } from './compare.js';
 import { VISION_VIEWS, shotsByView, isBreakpointView } from './views.js';
 import { JS_UNAVAILABLE } from './coverage.js';
-import { mainEntry } from './har-util.js';
+import { mainEntry, isPrivateHost } from './har-util.js';
 
 export const INCLUDED = ['high', 'medium', 'low'];
 export const SECTIONS = [['high', 'High'], ['medium', 'Medium'], ['low', 'When you have time']];
@@ -366,26 +366,15 @@ export function visibleItemIds(lines) {
   return visibleIds;
 }
 
-/** True for a loopback or private address: 127/8, 0.0.0.0, 10/8, 172.16/12, 192.168/16, [::1], fc00::/7, fe80::/10. */
-function privateHost(host) {
-  if (['localhost', '0.0.0.0', '[::1]'].includes(host)) return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  }
-  return /^\[f[cd][0-9a-f]{0,2}:/.test(host) || /^\[fe[89ab][0-9a-f]?:/.test(host);
-}
-
 /**
- * True for a local development URL (localhost, loopback and private addresses, names ending .localhost, .test, .local
- * or .internal), or always when `force`.
+ * True for a local development URL (localhost, loopback and private addresses, names ending .localhost, .test, .local,
+ * .internal or .home.arpa), or always when `force`.
  */
 export function isLocalUrl(url, force = false) {
   if (force) return true;
   let host;
   try { host = new URL(String(url)).hostname.toLowerCase(); } catch { return false; }
-  return privateHost(host) || /\.(localhost|test|local|internal)$/.test(host);
+  return isPrivateHost(host) || /\.test\.?$/.test(host);
 }
 
 const scheme = (url) => {

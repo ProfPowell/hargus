@@ -7,6 +7,14 @@ import { originOf } from './har-util.js';
 const round = (n) => Math.round(n * 1000) / 1000;
 const encoder = new TextEncoder();
 
+/** Convert epoch seconds to ISO-8601 string safely; returns `fallback` when non-finite or out of Date range. */
+function isoFromSec(sec, fallback = undefined) {
+  const ms = typeof sec === 'number' ? sec * 1000 : NaN;
+  if (!Number.isFinite(ms)) return fallback;
+  const d = new Date(ms);
+  return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
+}
+
 export class HarRecorder {
   constructor({ bodies = 'text', maxBodyBytes = 1_000_000 } = {}) {
     this.opts = { bodies, maxBodyBytes };
@@ -23,17 +31,42 @@ export class HarRecorder {
     this.loadedAt = null;                      // set by the capture layer: lets touch() judge long-lived requests
     this.longMs = 5000;                        // open and silent this long after load → long-lived (raised when throttled)
     this.targets = new Map(); // child sessionId → target type (iframe, worker)
+    this.parentSessions = new Map(); // child sessionId → parent sessionId (for nested cross-origin iframes)
   }
 
   key(sessionId, requestId) { return `${sessionId || ''}|${requestId}`; }
-  wall(ts) { return this.base ? this.base.wall + (ts - this.base.ts) : Date.now() / 1000; }
+  wall(ts) {
+    if (this.base && Number.isFinite(ts) && Number.isFinite(this.base.ts) && Number.isFinite(this.base.wall)) {
+      return this.base.wall + (ts - this.base.ts);
+    }
+    return Date.now() / 1000;
+  }
   currentPage() { return this.pages[this.pages.length - 1]; }
 
-  // A cross-site iframe's document request starts in the parent target's session but its
-  // response/finish events arrive in the iframe's own session — fall back to the parent's record.
+  /** Register a child target session along with its optional parent sessionId. */
+  addTarget(sessionId, type, parentSessionId) {
+    if (!sessionId) return;
+    this.targets.set(sessionId, type);
+    if (parentSessionId) this.parentSessions.set(sessionId, parentSessionId);
+  }
+
+  // A cross-site iframe's document request starts in the parent target's session (which may itself
+  // be an out-of-process iframe) and its response/finish events arrive in the iframe's own session —
+  // walk the parent session chain up to the root session.
   resolveKey(sessionId, requestId) {
     const own = this.key(sessionId, requestId);
     if (!sessionId || this.live.has(own)) return own;
+    const visited = new Set([sessionId]);
+    let cur = sessionId;
+    while (this.parentSessions.has(cur)) {
+      const parentSid = this.parentSessions.get(cur);
+      if (visited.has(parentSid)) break;
+      visited.add(parentSid);
+      const candidate = this.key(parentSid, requestId);
+      if (this.live.has(candidate)) return candidate;
+      cur = parentSid;
+      if (!cur) break;
+    }
     const parent = this.key(undefined, requestId);
     return this.live.has(parent) ? parent : own;
   }
@@ -89,6 +122,12 @@ export class HarRecorder {
           if (page) page.url = p.frame.url;
         }
         return undefined;
+      case 'Target.attachedToTarget':
+        if (p?.sessionId) this.addTarget(p.sessionId, p.targetInfo?.type || 'child', sessionId);
+        return undefined;
+      case 'Target.detachedFromTarget':
+        if (p?.sessionId) { this.dropSession(p.sessionId); this.targets.delete(p.sessionId); }
+        return undefined;
       default: return undefined;
     }
   }
@@ -110,7 +149,7 @@ export class HarRecorder {
       if (prev && p.redirectResponse) { this.live.delete(key); this.inflight.delete(key); this.touch(); }
       return undefined;
     }
-    if (!this.base && p.wallTime) this.base = { ts: p.timestamp, wall: p.wallTime };
+    if (!this.base && Number.isFinite(p.wallTime) && Number.isFinite(p.timestamp)) this.base = { ts: p.timestamp, wall: p.wallTime };
     const isNav = p.type === 'Document' && !sessionId && p.requestId === p.loaderId &&
       (this.mainFrameId == null || p.frameId === this.mainFrameId);
     if (isNav && !p.redirectResponse) this.startPage(p);
@@ -120,7 +159,7 @@ export class HarRecorder {
       key, sessionId, requestId: p.requestId,
       hop: prev && p.redirectResponse ? prev.hop + 1 : 0,
       frameId: p.frameId, type: p.type, request: p.request, initiator: p.initiator,
-      wsTs: p.timestamp, wallTime: p.wallTime ?? this.wall(p.timestamp),
+      wsTs: p.timestamp, wallTime: Number.isFinite(p.wallTime) ? p.wallTime : this.wall(p.timestamp),
       startedAt: Date.now(),
       pageref: this.currentPage().id, dataLength: 0, encodedDataLength: 0,
       targetType: sessionId ? this.targets.get(sessionId) || 'child' : undefined,
@@ -175,7 +214,7 @@ export class HarRecorder {
     this.pages.push({
       id: `page_${this.pages.length + 1}`,
       startTs: p.timestamp,
-      wall: p.wallTime ?? this.wall(p.timestamp),
+      wall: Number.isFinite(p.wallTime) ? p.wallTime : this.wall(p.timestamp),
       url: p.request?.url || p.documentURL || '',
       title: '',
       onContentLoad: -1,
@@ -200,8 +239,8 @@ export class HarRecorder {
       cipher: sd.cipher,
       subjectName: sd.subjectName,
       issuer: sd.issuer,
-      validFrom: new Date(sd.validFrom * 1000).toISOString(),
-      validTo: new Date(sd.validTo * 1000).toISOString(),
+      validFrom: isoFromSec(sd.validFrom),
+      validTo: isoFromSec(sd.validTo),
       sanList: (sd.sanList || []).slice(0, 200),
       sanCount: (sd.sanList || []).length,
       sctCount: (sd.signedCertificateTimestampList || []).length,
@@ -230,6 +269,7 @@ export class HarRecorder {
   /** A child target went away: its unfinished requests will never complete. */
   dropSession(sessionId) {
     for (const key of [...this.inflight]) if (key.startsWith(`${sessionId}|`)) this.inflight.delete(key);
+    this.parentSessions.delete(sessionId);
     this.touch();
   }
 
@@ -271,7 +311,7 @@ export class HarRecorder {
       .filter(Boolean);
     return {
       pages: pages.map((p) => ({
-        startedDateTime: new Date(p.wall * 1000).toISOString(),
+        startedDateTime: isoFromSec(p.wall, new Date().toISOString()),
         id: p.id,
         title: p.title || p.url,
         pageTimings: { onContentLoad: round(p.onContentLoad), onLoad: round(p.onLoad) },
@@ -305,7 +345,7 @@ export class HarRecorder {
 
     const entry = {
       pageref: rec.pageref,
-      startedDateTime: new Date(rec.wallTime * 1000).toISOString(),
+      startedDateTime: isoFromSec(rec.wallTime, new Date().toISOString()),
       time,
       request: {
         method: req.method,
@@ -385,8 +425,9 @@ export function parseSetCookies(lines = []) {
       else if (key === 'expires') {
         const d = new Date(val);
         if (!Number.isNaN(d.getTime())) cookie.expires = d.toISOString();
-      } else if (key === 'max-age') cookie._maxAge = Number(val);
-      else if (key === 'httponly') cookie.httpOnly = true;
+      } else if (key === 'max-age') {
+        if (/^-?\d+$/.test(val)) cookie._maxAge = Number(val);
+      } else if (key === 'httponly') cookie.httpOnly = true;
       else if (key === 'secure') cookie.secure = true;
       else if (key === 'samesite') cookie.sameSite = val;
       else if (key === 'partitioned') cookie._partitioned = true;
@@ -412,18 +453,33 @@ export function computeTimings(rec) {
   const out = { blocked: -1, dns: -1, connect: -1, ssl: -1, send: 0, wait: 0, receive: 0 };
   if (!t) {
     const respTs = rec.respTs ?? end;
-    out.wait = round(Math.max(0, (respTs - rec.wsTs) * 1000));
-    out.receive = round(Math.max(0, (end - respTs) * 1000));
+    out.wait = Number.isFinite(respTs) && Number.isFinite(rec.wsTs) ? round(Math.max(0, (respTs - rec.wsTs) * 1000)) : 0;
+    out.receive = Number.isFinite(end) && Number.isFinite(respTs) ? round(Math.max(0, (end - respTs) * 1000)) : 0;
     return out;
   }
-  const queued = Math.max(0, (t.requestTime - rec.wsTs) * 1000);
-  const firstStart = [t.dnsStart, t.connectStart, t.sendStart].find((v) => v >= 0) ?? 0;
+  const span = (a, b) => (Number.isFinite(a) && Number.isFinite(b) && a >= 0 && b >= 0 ? round(Math.max(0, b - a)) : -1);
+  const queued = Number.isFinite(t.requestTime) && Number.isFinite(rec.wsTs) ? Math.max(0, (t.requestTime - rec.wsTs) * 1000) : 0;
+  const firstStart = [t.dnsStart, t.connectStart, t.sendStart].find((v) => Number.isFinite(v) && v >= 0) ?? 0;
   out.blocked = round(queued + Math.max(0, firstStart));
-  if (t.dnsStart >= 0) out.dns = round(t.dnsEnd - t.dnsStart);
-  if (t.connectStart >= 0) out.connect = round(t.connectEnd - t.connectStart);
-  if (t.sslStart >= 0) out.ssl = round(t.sslEnd - t.sslStart);
-  out.send = round(Math.max(0, t.sendEnd - t.sendStart));
-  out.wait = round(Math.max(0, t.receiveHeadersEnd - t.sendEnd));
-  out.receive = round(Math.max(0, (end - t.requestTime) * 1000 - t.receiveHeadersEnd));
+  out.dns = span(t.dnsStart, t.dnsEnd);
+  out.connect = span(t.connectStart, t.connectEnd);
+  out.ssl = span(t.sslStart, t.sslEnd);
+  const sendSpan = span(t.sendStart, t.sendEnd);
+  out.send = sendSpan >= 0 ? sendSpan : 0;
+  const sendEnd = Number.isFinite(t.sendEnd) && t.sendEnd >= 0 ? t.sendEnd : 0;
+  const recvEnd = Number.isFinite(t.receiveHeadersEnd) && t.receiveHeadersEnd >= 0 ? t.receiveHeadersEnd : null;
+  if (recvEnd != null) {
+    out.wait = round(Math.max(0, recvEnd - sendEnd));
+    const totalMs = Number.isFinite(end) && Number.isFinite(t.requestTime) ? (end - t.requestTime) * 1000 : 0;
+    out.receive = round(Math.max(0, totalMs - recvEnd));
+  } else {
+    const respTs = rec.respTs ?? end;
+    out.wait = Number.isFinite(respTs) && Number.isFinite(t.requestTime)
+      ? round(Math.max(0, (respTs - t.requestTime) * 1000 - sendEnd))
+      : 0;
+    out.receive = Number.isFinite(end) && Number.isFinite(respTs)
+      ? round(Math.max(0, (end - respTs) * 1000))
+      : 0;
+  }
   return out;
 }

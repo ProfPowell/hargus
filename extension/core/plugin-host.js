@@ -46,7 +46,8 @@ export function pluginOptions(plugin, settings = {}) {
 export async function runPlugins(reading, plugins, env = {}) {
   const hp = reading.log._harplus;
   hp.plugins ||= {};
-  const shared = { dnsCache: new Map() };
+  const runCtrl = new AbortController();
+  const shared = { dnsCache: new Map(), signal: runCtrl.signal };
   const phases = env.phases || PHASES;
   const active = (phase) => plugins.filter((p) => p.phase === phase &&
     (env.only ? env.only.includes(p.id) : pluginEnabled(p, env.settings)));
@@ -61,13 +62,17 @@ export async function runPlugins(reading, plugins, env = {}) {
       pending = pending.filter((p) => !ready.includes(p));
     }
   };
-  for (const phase of phases) {
-    if (phase === 'page' && env.evaluate) await runProbes(reading, plugins, env);
-    await runSet(active(phase).filter((p) => !held.has(p.id)));
-  }
-  if (held.size) {
-    if (env.views) await env.views;
-    for (const phase of phases) await runSet(active(phase).filter((p) => held.has(p.id)));
+  try {
+    for (const phase of phases) {
+      if (phase === 'page' && env.evaluate) await runProbes(reading, plugins, env, shared);
+      await runSet(active(phase).filter((p) => !held.has(p.id)));
+    }
+    if (held.size) {
+      if (env.views) await env.views;
+      for (const phase of phases) await runSet(active(phase).filter((p) => held.has(p.id)));
+    }
+  } finally {
+    runCtrl.abort();
   }
   return reading;
 }
@@ -84,26 +89,29 @@ export function heldBack(plugins) {
 
 // Probes let non-page plugins sense the live page during capture and interpret it later
 // (offline, re-runnable). Output is stored in _harplus.probes[pluginId].
-async function runProbes(reading, plugins, env) {
+async function runProbes(reading, plugins, env, shared = { dnsCache: new Map() }) {
   const hp = reading.log._harplus;
   hp.probes ||= {};
   const list = plugins.filter((p) => p.probe && p.phase !== 'page' &&
     (env.only ? env.only.includes(p.id) : pluginEnabled(p, env.settings)));
-  const shared = { dnsCache: new Map() };
   for (const p of list) {
     const ms = p.timeoutMs ?? env.timeoutMs ?? 20_000;
     const contacted = new Map();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error(`probe timed out after ${ms / 1000}s`)), ms);
     try {
       // probe.args may be a function of ctx (e.g. derived from downloaded reference data)
       const args = typeof p.probe.args === 'function'
-        ? await p.probe.args(makeContext(p, reading, env, shared, AbortSignal.timeout(ms), contacted))
+        ? await withAbort(Promise.resolve().then(() => p.probe.args(makeContext(p, reading, env, shared, ctrl.signal, contacted))), ctrl.signal)
         : p.probe.args ?? {};
-      hp.probes[p.id] = await Promise.race([
-        env.evaluate(p.probe.collect, args, p.probe.world || 'isolated'),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`probe timed out after ${ms / 1000}s`)), ms)),
-      ]);
+      hp.probes[p.id] = await withAbort(
+        Promise.resolve().then(() => env.evaluate(p.probe.collect, args, p.probe.world || 'isolated')),
+        ctrl.signal,
+      );
     } catch (e) {
       hp.probes[p.id] = { error: String(e?.message || e) };
+    } finally {
+      clearTimeout(timer);
     }
     // Hosts contacted while preparing the probe are reported with the plugin's result.
     if (contacted.size && hp.probes[p.id] && typeof hp.probes[p.id] === 'object') {
@@ -166,12 +174,25 @@ async function runOne(plugin, reading, env, shared) {
 
 function withAbort(promise, signal) {
   if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
   return new Promise((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason);
     const onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
   });
+}
+
+function combineSignals(...signals) {
+  const active = signals.filter(Boolean);
+  if (!active.length) return undefined;
+  return active.length === 1 ? active[0] : AbortSignal.any(active);
+}
+
+function isAbortOrTimeout(e) {
+  return e?.name === 'AbortError' || e?.name === 'TimeoutError' || /timed out|abort/i.test(String(e?.message || e));
 }
 
 function makeContext(plugin, reading, env, shared, signal, contacted) {
@@ -180,7 +201,8 @@ function makeContext(plugin, reading, env, shared, signal, contacted) {
   const fetch = (url, init = {}) => {
     const host = util.hostOf(String(url));
     contacted.set(host, (contacted.get(host) || 0) + 1);
-    return baseFetch(url, { credentials: 'omit', ...init, signal: init.signal || signal });
+    const sig = combineSignals(signal, init.signal);
+    return baseFetch(url, { credentials: 'omit', ...init, ...(sig ? { signal: sig } : {}) });
   };
   const fetchJSON = async (url, init) => {
     const r = await fetch(url, init);
@@ -188,13 +210,27 @@ function makeContext(plugin, reading, env, shared, signal, contacted) {
     return r.json();
   };
   const resolver = settings.lookups?.resolver || 'cloudflare';
+  // Cached DoH queries run with the run-scoped signal so one plugin's short timeout does not abort
+  // or poison the shared lookup for other plugins; aborted/timed-out entries are evicted from cache.
+  const dnsFetch = (url, init = {}) => {
+    const host = util.hostOf(String(url));
+    contacted.set(host, (contacted.get(host) || 0) + 1);
+    const sig = combineSignals(shared.signal, init.signal);
+    return baseFetch(url, { credentials: 'omit', ...init, ...(sig ? { signal: sig } : {}) });
+  };
   const dns = (name, type) => {
     const k = `${name}|${type}`;
-    if (!shared.dnsCache.has(k)) {
-      shared.dnsCache.set(k, dohResolve(fetch, resolver, name, type)
-        .catch((e) => ({ status: 'ERROR', error: String(e.message || e), ad: false, answers: [] })));
+    let entry = shared.dnsCache.get(k);
+    if (!entry) {
+      entry = dohResolve(dnsFetch, resolver, name, type).catch((e) => {
+        if (isAbortOrTimeout(e) || shared.signal?.aborted) {
+          if (shared.dnsCache.get(k) === entry) shared.dnsCache.delete(k);
+        }
+        return { status: 'ERROR', error: String(e?.message || e), ad: false, answers: [] };
+      });
+      shared.dnsCache.set(k, entry);
     }
-    return shared.dnsCache.get(k);
+    return withAbort(entry, signal).catch((e) => ({ status: 'ERROR', error: String(e?.message || e), ad: false, answers: [] }));
   };
   return {
     har: reading,

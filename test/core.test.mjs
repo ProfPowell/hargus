@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HarRecorder, computeTimings, parseSetCookies } from '../extension/core/recorder.js';
-import { registrableDomain, siteOf, isPrivateIP, redirectChain, mainEntry, serverIPs } from '../extension/core/har-util.js';
+import { registrableDomain, siteOf, isIP, isPrivateIP, isPrivateHost, redirectChain, mainEntry, serverIPs } from '../extension/core/har-util.js';
 import { reverseName, cymruOriginName, txtValue, expandIPv6 } from '../extension/core/doh.js';
-import { CREATOR, createReading, ensureHarPlus, indexRecord, makeTarget, toMarkdown, stripForSharing, entriesFromResourceTiming, findings, severityCounts } from '../extension/core/harplus.js';
+import { CREATOR, createReading, ensureHarPlus, indexRecord, makeTarget, toMarkdown, issueMarkdown, stripForSharing, entriesFromResourceTiming, findings, severityCounts } from '../extension/core/harplus.js';
 import { runPlugins } from '../extension/core/plugin-host.js';
 
 import { readFileSync } from 'node:fs';
@@ -340,4 +340,432 @@ test('findings and severityCounts drop a superseded finding only while Link chec
   assert.deepEqual(findings(skipped).map((f) => f.id).sort(), ['asset-errors', 'request-errors']);
   assert.deepEqual(severityCounts(skipped), scored(skipped));
   assert.equal(severityCounts(skipped).medium, 2);
+});
+
+test('isPrivateIP and isPrivateHost handle IPv4 ranges, full 128-bit IPv6, brackets, and mapped forms', () => {
+  for (const ip of [
+    '0.0.0.0', '0.1.2.3', '10.0.0.1', '10.255.255.255', '100.64.0.1', '100.127.255.254',
+    '127.0.0.1', '127.255.255.254', '169.254.0.1', '169.254.169.254', '172.16.0.1', '172.31.255.255',
+    '192.168.0.1', '192.168.255.255', ' 10.0.0.1 ',
+    '::', '::1', '[::]', '[::1]', ' [::1] ', '0:0:0:0:0:0:0:0', '0:0:0:0:0:0:0:1',
+    'fc00::1', 'fd12:3456::1', '[fdff::1]',
+    'fe80::1', 'fe80::1%eth0', 'fe81::1', 'fea0::1', 'febf:ffff::1',
+    '::ffff:10.0.0.1', '::ffff:127.0.0.1', '::ffff:169.254.169.254', '::ffff:172.16.0.1',
+    '::ffff:192.168.1.1', '::ffff:100.64.0.1', '::ffff:0.0.0.0', '0:0:0:0:0:ffff:10.0.0.1',
+    '::ffff:7f00:1', '::ffff:a9fe:a9fe', '::ffff:a00:1', '[::ffff:c0a8:101]', '::FFFF:A9FE:A9FE',
+  ]) {
+    assert.equal(isPrivateIP(ip), true, `expected private: ${ip}`);
+  }
+  for (const ip of [
+    '1.1.1.1', '8.8.8.8', '100.63.255.255', '100.128.0.0', '172.15.255.255', '172.32.0.1',
+    '192.169.0.1', '256.0.0.1', '10.0.0.999',
+    '2606:4700::1111', 'fc::1', 'fd::1', 'fe8::1', 'fec0::1', 'fbff::1',
+    '::ffff:8.8.8.8', '::ffff:808:808', '1:2:3:4:5:6:7:8:9', '1::2::3', '',
+  ]) {
+    assert.equal(isPrivateIP(ip), false, `expected public/invalid: ${ip}`);
+  }
+
+  for (const h of [
+    'localhost', 'LOCALHOST', 'localhost.', 'sub.localhost', 'a.b.localhost.',
+    'printer.local', 'app.internal', 'router.home.arpa', 'home.arpa.',
+    '[::1]', '[fe81::1]', '[::ffff:a9fe:a9fe]', '169.254.169.254',
+  ]) {
+    assert.equal(isPrivateHost(h), true, `expected private host: ${h}`);
+  }
+  for (const h of [
+    '', 'example.com', 'localhost.example', 'local.example.com', 'internal.example.com',
+    'home.arpa.example.com', '[fc::1]', '[fe8::1]', '8.8.8.8', '2606:4700::1111',
+  ]) {
+    assert.equal(isPrivateHost(h), false, `expected public host: ${h}`);
+  }
+  assert.equal(isIP('10.0.0.1'), true);
+  assert.equal(isIP('[::1]'), true);
+  assert.equal(isIP('example.com:8080'), false);
+  assert.equal(isIP('999.0.0.1'), false);
+});
+
+test('serverIPs drops malformed serverIPAddress values from imported HARs', () => {
+  const mk = (ip) => ({ request: { url: 'https://example.com/' }, response: { status: 200, headers: [], content: { mimeType: 'text/html' } }, serverIPAddress: ip });
+  const har = {
+    log: {
+      entries: [
+        mk('93.184.215.14'),
+        mk('[2606:4700::1111]'),
+        mk('1.2.3.4/../../secret'),
+        mk('1.2.3.4?token=1'),
+        mk('999.0.0.1'),
+        mk('010.0.0.1'),
+        mk('1:2:3:4:5:6:7:8:9'),
+        mk('::1%eth0'),
+        mk('not-an-ip'),
+        mk('foo:bar'),
+      ],
+    },
+  };
+  assert.deepEqual(serverIPs(har).map((r) => r.ip), ['93.184.215.14', '2606:4700::1111']);
+});
+
+test('expandIPv6 validates group counts and expands IPv4-mapped IPv6 cleanly', () => {
+  assert.equal(expandIPv6('::1'), '0000:0000:0000:0000:0000:0000:0000:0001');
+  assert.equal(expandIPv6('::ffff:192.0.2.1'), '0000:0000:0000:0000:0000:ffff:c000:0201');
+  assert.equal(reverseName('::ffff:192.0.2.1'), '1.0.2.0.0.0.0.c.f.f.f.f.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa');
+  assert.equal(cymruOriginName('::ffff:192.0.2.1'), '1.0.2.0.0.0.0.c.f.f.f.f.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.origin6.asn.cymru.com');
+  for (const bad of ['1:2:3:4:5:6:7:8:9', '1:2:3:4:5::6:7:8:9', '1::2::3', '1:2:3:4:5:6:7:8::', 'gggg::1', 'not-ip', '']) {
+    assert.equal(expandIPv6(bad), '', `malformed must return empty string: ${bad}`);
+  }
+  assert.equal(reverseName('1:2:3:4:5:6:7:8:9'), '');
+  assert.equal(cymruOriginName('1:2:3:4:5:6:7:8:9'), '');
+});
+
+test('stripForSharing redacts credentials, cookies, postData, sensitive query params, and notes by default', () => {
+  const reading = createReading({
+    pages: [{ id: 'page_1', startedDateTime: '2026-01-01T00:00:00.000Z', title: 'https://user:pw@app.test/cb?code=oauth123&page=2' }],
+    entries: [{
+      request: {
+        method: 'POST',
+        url: 'https://user:pw@app.test/api?token=tok1&api_key=ak2&apikey=ak3&secret=s4&auth=a5&code=c6&sig=s7&signature=s8&password=p9&passwd=p10&pwd=p11&session=s12&jwt=j13&access_token=at14&id_token=it15&refresh_token=rt16&key=k17&page=2',
+        headers: [
+          { name: 'Authorization', value: 'Bearer supersecret' },
+          { name: 'Proxy-Authorization', value: 'Basic dXNlcjpwYXNz' },
+          { name: 'Cookie', value: 'sid=secret-cookie' },
+          { name: 'X-API-Key', value: 'sk-live-123' },
+          { name: 'X-Auth-Token', value: 'at-123' },
+          { name: 'X-CSRF-Token', value: 'csrf-123' },
+          { name: 'X-XSRF-Token', value: 'xsrf-123' },
+          { name: 'X-Custom-Session', value: 'sess-123' },
+          { name: 'Referer', value: 'https://app.test/reset?token=ref-secret&tab=1' },
+          { name: 'Content-Type', value: 'application/json' },
+        ],
+        cookies: [{ name: 'sid', value: 'secret-cookie' }],
+        queryString: [
+          { name: 'token', value: 'tok1' },
+          { name: 'api_key', value: 'ak2' },
+          { name: 'page', value: '2' },
+        ],
+        postData: { mimeType: 'application/json', text: '{"password":"hunter2"}' },
+      },
+      response: {
+        status: 302,
+        headers: [
+          { name: 'Set-Cookie', value: 'sid=new-secret; HttpOnly; Secure' },
+          { name: 'X-App-Secret', value: 'top-secret' },
+          { name: 'Location', value: 'https://app.test/done?access_token=loc-secret&ok=1' },
+          { name: 'Cache-Control', value: 'no-store' },
+        ],
+        cookies: [{ name: 'sid', value: 'new-secret', httpOnly: true }],
+        redirectURL: 'https://app.test/done?access_token=loc-secret&ok=1',
+        content: { size: 10, mimeType: 'text/plain', text: 'response body', encoding: 'utf8' },
+      },
+      _initiator: { type: 'script', url: 'https://app.test/app.js?jwt=init-secret' },
+    }],
+    target: makeTarget('https://app.test/?token=t-url&ok=1', 'App', 'https://app.test/cb?code=t-final&ok=1'),
+    screenshots: [
+      { kind: 'thumbnail', mimeType: 'image/webp', data: 'AA' },
+      { kind: 'viewport', mimeType: 'image/webp', data: 'BB' },
+    ],
+  });
+  reading.log._harplus.notes = 'Confidential client notes';
+
+  const stripped = stripForSharing(reading);
+  const json = JSON.stringify(stripped);
+  for (const secret of [
+    'supersecret', 'dXNlcjpwYXNz', 'secret-cookie', 'sk-live-123', 'at-123', 'csrf-123', 'xsrf-123',
+    'sess-123', 'ref-secret', 'hunter2', 'new-secret', 'top-secret', 'loc-secret', 'init-secret',
+    'oauth123', 't-url', 't-final', 'tok1', 'ak2', 'ak3', 'p9', 'p10', 'p11', 'j13', 'at14', 'it15', 'rt16',
+    'Confidential client notes', 'response body', 'user:pw',
+  ]) {
+    assert.ok(!json.includes(secret), `leaked secret in stripped reading: ${secret}`);
+  }
+  const e = stripped.log.entries[0];
+  assert.equal(e.request.postData, undefined);
+  assert.deepEqual(e.request.cookies, [{ name: 'sid', value: '' }]);
+  assert.deepEqual(e.response.cookies, [{ name: 'sid', value: '', httpOnly: true }]);
+  assert.equal(e.request.headers.find((h) => h.name === 'Content-Type').value, 'application/json');
+  assert.equal(e.response.headers.find((h) => h.name === 'Cache-Control').value, 'no-store');
+  assert.equal(new URL(e.request.url).searchParams.get('page'), '2');
+  assert.equal(new URL(e.request.url).searchParams.get('token'), 'REDACTED');
+  assert.equal(e.request.queryString.find((q) => q.name === 'page').value, '2');
+  assert.equal(e.request.queryString.find((q) => q.name === 'token').value, 'REDACTED');
+  assert.equal(stripped.log._harplus.notes, '');
+  assert.equal(stripped.log._harplus.stripped.credentials, true);
+  assert.equal(stripped.log._harplus.stripped.notes, true);
+  assert.equal(reading.log.entries[0].request.postData.text, '{"password":"hunter2"}', 'original untouched');
+  assert.equal(reading.log._harplus.notes, 'Confidential client notes', 'original notes untouched');
+
+  const withNotes = stripForSharing(reading, { notes: true });
+  assert.equal(withNotes.log._harplus.notes, 'Confidential client notes');
+  assert.equal(withNotes.log._harplus.stripped.notes, false);
+
+  // Null-guarding minimal imported HARs and avoiding cloning dropped huge fields:
+  let clonedDropped = false;
+  const minimal = {
+    log: {
+      entries: [{
+        request: { method: 'GET', url: 'https://example.com/' },
+        response: { status: 200 },
+      }, {
+        request: {
+          method: 'POST', url: 'https://example.com/u',
+          get postData() { clonedDropped = true; return { text: 'big' }; },
+        },
+        response: {
+          status: 200,
+          content: {
+            mimeType: 'text/html',
+            get text() { clonedDropped = true; return 'huge'; },
+          },
+        },
+      }],
+      _harplus: { id: crypto.randomUUID(), target: {}, capture: {} },
+    },
+  };
+  const minOut = stripForSharing(minimal);
+  assert.deepEqual(minOut.log._harplus.screenshots, []);
+  assert.equal(clonedDropped, false, 'dropped fields are not accessed/cloned');
+});
+
+test('ensureHarPlus validates log._harplus.id and regenerates malformed IDs', () => {
+  const validId = '550e8400-e29b-41d4-a716-446655440000';
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const good = ensureHarPlus({ log: { entries: [], _harplus: { version: '0.1', id: validId, plugins: { a: { status: 'ok' } } } } });
+  assert.equal(good.log._harplus.id, validId);
+  assert.equal(good.log._harplus.plugins.a.status, 'ok');
+
+  for (const badId of ['x&capture=1', '../etc/passwd', '', 'not-a-uuid', 12345, null]) {
+    const r = ensureHarPlus({ log: { entries: [], _harplus: { version: '0.1', id: badId, plugins: { kept: { status: 'ok' } } } } });
+    assert.match(r.log._harplus.id, uuidRe, `regenerated UUID for ${String(badId)}`);
+    assert.notEqual(r.log._harplus.id, badId);
+    assert.equal(r.log._harplus.plugins.kept.status, 'ok', 'existing _harplus data preserved');
+  }
+});
+
+test('toMarkdown escapes untrusted page-derived text and URLs against Markdown/HTML injection', () => {
+  const reading = createReading({
+    entries: [],
+    target: {
+      url: 'https://s.test/>[phish](https://evil.test)<script>',
+      finalUrl: 'https://s.test/>[phish](https://evil.test)<script>',
+      host: 's.test',
+      title: 'Home\n# Fake Heading [click](https://evil.test) <script>alert(1)</script> `code` *em*',
+    },
+  });
+  reading.log._harplus.plugins = {
+    meta: {
+      id: 'meta', name: 'Meta <img src=x>', status: 'ok',
+      summary: [{ label: 'Title [x]', value: '<b>bad</b>\n## Injected' }],
+      findings: [{
+        severity: 'high', category: 'seo',
+        title: 'Bad title [click](https://evil.test) <svg onload=alert(1)>',
+        detail: 'Line1\n- Fake bullet <script>x</script>',
+        places: [{ url: 'https://s.test/a', text: '![img](https://evil.test/p.png) <iframe src=x>' }],
+      }],
+    },
+  };
+  reading.log._harplus.tags = ['tag<script>'];
+  const md = toMarkdown(reading);
+  assert.doesNotMatch(md, /^# Fake Heading/m);
+  assert.doesNotMatch(md, /^## Injected/m);
+  assert.doesNotMatch(md, /^- Fake bullet/m);
+  assert.doesNotMatch(md, /(?<!\\)<(?:script|svg|iframe|img|b)\b/i);
+  assert.doesNotMatch(md, /(?<!\\)\[click\]\(https:\/\/evil\.test\)/);
+  assert.doesNotMatch(md, /!(?<!\\)\[img\]\(https:\/\/evil\.test\/p\.png\)/);
+  assert.ok(md.includes('\\<script>alert(1)\\</script>'));
+  assert.ok(md.includes('\\[click\\](https://evil.test)'));
+  assert.ok(md.includes('<https://s.test/%3E%5Bphish%5D%28https://evil.test%29%3Cscript%3E>'));
+
+  const jsUrlReading = createReading({ entries: [], target: { url: 'javascript:alert(1)', finalUrl: 'javascript:alert(1)', host: '', title: 'JS' } });
+  const jsMd = toMarkdown(jsUrlReading);
+  assert.ok(!jsMd.includes('<javascript:alert(1)>'), 'non-http(s) URL is not emitted as an autolink');
+});
+
+test('recorder computeTimings clamps negative phases and guards non-finite receiveHeadersEnd', () => {
+  const neg = computeTimings({
+    wsTs: 10, respTs: 10.2, endTs: 10.3,
+    response: {
+      timing: {
+        requestTime: 10, dnsStart: 5, dnsEnd: -1, connectStart: 20, connectEnd: 10,
+        sslStart: 15, sslEnd: -1, sendStart: 20, sendEnd: 21, receiveHeadersEnd: 120,
+      },
+    },
+  });
+  assert.equal(neg.dns, -1);
+  assert.equal(neg.connect, 0);
+  assert.equal(neg.ssl, -1);
+  assert.equal(neg.send, 1);
+  assert.equal(neg.wait, 99);
+  assert.equal(neg.receive, 180);
+
+  const missingRecv = computeTimings({
+    wsTs: 10, respTs: 10.15, endTs: 10.25,
+    response: {
+      timing: {
+        requestTime: 10, dnsStart: -1, dnsEnd: -1, connectStart: -1, connectEnd: -1,
+        sslStart: -1, sslEnd: -1, sendStart: 10, sendEnd: 12, receiveHeadersEnd: undefined,
+      },
+    },
+  });
+  assert.ok(Number.isFinite(missingRecv.wait) && missingRecv.wait >= 0);
+  assert.ok(Number.isFinite(missingRecv.receive) && missingRecv.receive >= 0);
+
+  const nanRecv = computeTimings({
+    wsTs: 10, respTs: 10.15, endTs: 10.25,
+    response: { timing: { requestTime: 10, sendStart: 0, sendEnd: 0, receiveHeadersEnd: NaN } },
+  });
+  assert.ok(Number.isFinite(nanRecv.wait) && Number.isFinite(nanRecv.receive));
+});
+
+test('recorder guards non-finite CDP timestamps and validates parseSetCookies max-age', () => {
+  const rec = new HarRecorder();
+  rec.handle('Network.requestWillBeSent', {
+    requestId: 'R1', loaderId: 'R1', frameId: 'F', type: 'Document',
+    timestamp: NaN, wallTime: NaN, request: { url: 'https://example.com/', method: 'GET', headers: {} },
+  });
+  rec.handle('Network.responseReceived', {
+    requestId: 'R1', type: 'Document', timestamp: NaN,
+    response: {
+      url: 'https://example.com/', status: 200, headers: {}, mimeType: 'text/html',
+      securityDetails: { protocol: 'TLS 1.3', cipher: 'AES', validFrom: undefined, validTo: 1e20 },
+    },
+  });
+  rec.handle('Network.loadingFinished', { requestId: 'R1', timestamp: NaN, encodedDataLength: 10 });
+  const built = rec.build();
+  assert.equal(built.entries.length, 1);
+  assert.match(built.entries[0].startedDateTime, /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(built.pages[0].startedDateTime, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(built.tls['https://example.com'].validFrom, undefined);
+  assert.equal(built.tls['https://example.com'].validTo, undefined);
+
+  const cookies = parseSetCookies([
+    'a=1; Max-Age=3600',
+    'b=2; Max-Age=0',
+    'c=3; Max-Age=-10',
+    'd=4; Max-Age=',
+    'e=5; Max-Age=abc',
+    'f=6; Max-Age=12.5',
+  ]);
+  assert.equal(cookies[0]._maxAge, 3600);
+  assert.equal(cookies[1]._maxAge, 0);
+  assert.equal(cookies[2]._maxAge, -10);
+  assert.equal('_maxAge' in cookies[3], false);
+  assert.equal('_maxAge' in cookies[4], false);
+  assert.equal('_maxAge' in cookies[5], false);
+});
+
+test('recorder resolveKey walks parentSessionId chains for nested cross-origin iframes', () => {
+  const rec = new HarRecorder();
+  feedNavigation(rec);
+  // Root attaches outer iframe S1, which attaches nested cross-origin iframe S2
+  rec.handle('Target.attachedToTarget', { sessionId: 'S1', targetInfo: { type: 'iframe' } });
+  rec.handle('Target.attachedToTarget', { sessionId: 'S2', targetInfo: { type: 'iframe' } }, 'S1');
+  // S1 initiates S2's document request; response/data/finish arrive under S2
+  rec.handle('Network.requestWillBeSent', {
+    requestId: 'NESTED', loaderId: 'NESTED', frameId: 'F2', type: 'Document',
+    timestamp: 102, wallTime: W + 2, request: { url: 'https://nested.test/frame.html', method: 'GET', headers: {} },
+  }, 'S1');
+  rec.handle('Network.responseReceived', {
+    requestId: 'NESTED', type: 'Document', timestamp: 102.1,
+    response: { url: 'https://nested.test/frame.html', status: 200, headers: {}, mimeType: 'text/html' },
+  }, 'S2');
+  rec.handle('Network.dataReceived', { requestId: 'NESTED', dataLength: 250 }, 'S2');
+  rec.handle('Network.loadingFinished', { requestId: 'NESTED', timestamp: 102.2, encodedDataLength: 300 }, 'S2');
+  assert.equal(rec.inflight.size, 0);
+  const frame = rec.build().entries.find((e) => e.request.url === 'https://nested.test/frame.html');
+  assert.ok(frame);
+  assert.equal(frame._incomplete, undefined);
+  assert.equal(frame.response.status, 200);
+  assert.equal(frame.response.content.size, 250);
+  rec.dropSession('S2');
+  assert.equal(rec.parentSessions.has('S2'), false);
+});
+
+test('plugin host: shared dnsCache uses run-scoped signal and evicts aborted/timed-out entries', async () => {
+  // 1. Plugin A times out at 25ms while DoH takes 70ms; Plugin B (500ms) still receives the real answer.
+  let calls = 0;
+  const slowDoh = (url, init) => new Promise((resolve, reject) => {
+    calls++;
+    const t = setTimeout(() => resolve({
+      ok: true,
+      json: async () => ({ Status: 0, AD: false, Answer: [{ name: 'example.com.', type: 1, TTL: 60, data: '93.184.215.14' }] }),
+    }), 70);
+    init?.signal?.addEventListener('abort', () => { clearTimeout(t); reject(init.signal.reason); });
+  });
+  const reading = createReading({ target: makeTarget('https://example.com/') });
+  const plugins = [
+    { id: 'fast-timeout', name: 'Fast', phase: 'enrich', timeoutMs: 25, run: async (r, ctx) => ({ data: await ctx.dns('example.com', 'A') }) },
+    { id: 'patient', name: 'Patient', phase: 'enrich', timeoutMs: 1000, run: async (r, ctx) => ({ data: await ctx.dns('example.com', 'A') }) },
+  ];
+  await runPlugins(reading, plugins, { phases: ['enrich'], fetch: slowDoh });
+  assert.equal(calls, 1, 'DoH query shared without being aborted by fast-timeout');
+  assert.equal(reading.log._harplus.plugins['fast-timeout'].status, 'error');
+  assert.equal(reading.log._harplus.plugins.patient.status, 'ok');
+  assert.equal(reading.log._harplus.plugins.patient.data.status, 'NOERROR');
+  assert.equal(reading.log._harplus.plugins.patient.data.answers[0].data, '93.184.215.14');
+
+  // 2. When DoH itself rejects with a timeout/abort error, the entry is evicted so a subsequent plugin retries.
+  let attempt = 0;
+  const flakyDoh = async () => {
+    attempt++;
+    if (attempt === 1) throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    return { ok: true, json: async () => ({ Status: 0, AD: false, Answer: [{ name: 'retry.test.', type: 1, TTL: 60, data: '1.1.1.1' }] }) };
+  };
+  const r2 = createReading({ target: makeTarget('https://retry.test/') });
+  await runPlugins(r2, [
+    { id: 'first', name: 'First', phase: 'enrich', run: async (r, ctx) => ({ data: await ctx.dns('retry.test', 'A') }) },
+    { id: 'second', name: 'Second', phase: 'enrich', after: ['first'], run: async (r, ctx) => ({ data: await ctx.dns('retry.test', 'A') }) },
+  ], { phases: ['enrich'], fetch: flakyDoh });
+  assert.equal(attempt, 2, 'timed-out dnsCache entry was evicted');
+  assert.equal(r2.log._harplus.plugins.first.data.status, 'ERROR');
+  assert.equal(r2.log._harplus.plugins.second.data.status, 'NOERROR');
+  assert.equal(r2.log._harplus.plugins.second.data.answers[0].data, '1.1.1.1');
+});
+
+test('plugin host: fetch combines init.signal with plugin signal; probe timer clears and early abort causes no unhandled rejection', async () => {
+  let seenSignalAbortedByPlugin = false;
+  const fetchSpy = (url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => {
+      seenSignalAbortedByPlugin = true;
+      reject(init.signal.reason);
+    });
+  });
+  const reading = createReading({ target: makeTarget('https://example.com/') });
+  const callerCtrl = new AbortController();
+  await runPlugins(reading, [{
+    id: 'sig-test', name: 'Sig', phase: 'enrich', timeoutMs: 30,
+    run: async (r, ctx) => {
+      // Caller passes its own long-lived init.signal; plugin's 30ms timeout must STILL abort fetch!
+      await ctx.fetch('https://example.com/slow', { signal: callerCtrl.signal });
+      return {};
+    },
+  }], { phases: ['enrich'], fetch: fetchSpy });
+  assert.equal(seenSignalAbortedByPlugin, true, 'plugin timeout signal still aborts fetch when init.signal is provided');
+  assert.equal(reading.log._harplus.plugins['sig-test'].status, 'error');
+
+  // Probe timeout clears cleanly, and early-aborted withAbort path causes no unhandledRejection:
+  let unhandled = null;
+  const onUnhandled = (err) => { unhandled = err; };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const r3 = createReading({ target: makeTarget('https://example.com/') });
+    await runPlugins(r3, [
+      { id: 'probe-fast', name: 'FastProbe', phase: 'analyze', timeoutMs: 60_000, probe: { collect: () => 7 }, run: (r, ctx) => ({ data: ctx.probe }) },
+      { id: 'probe-slow', name: 'SlowProbe', phase: 'analyze', timeoutMs: 25, probe: { collect: () => 1 }, run: (r, ctx) => ({ data: ctx.probe }) },
+      {
+        id: 'early-abort', name: 'EarlyAbort', phase: 'page', timeoutMs: 15,
+        inject: ['a.js'],
+        collect: () => 1,
+        run: () => ({}),
+      },
+    ], {
+      phases: ['page', 'analyze'],
+      inject: () => new Promise((r) => setTimeout(r, 40)),
+      evaluate: (fn) => (fn() === 7 ? Promise.resolve(7) : new Promise((_, rej) => setTimeout(() => rej(new Error('late')), 50))),
+    });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(r3.log._harplus.probes['probe-fast'], 7);
+    assert.match(r3.log._harplus.probes['probe-slow'].error, /probe timed out/);
+    assert.equal(r3.log._harplus.plugins['early-abort'].status, 'error');
+    assert.equal(unhandled, null, 'no unhandled promise rejection on early-aborted or timed-out path');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 });

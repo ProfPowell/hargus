@@ -1,6 +1,8 @@
 // DNS-over-HTTPS (JSON API) client shared by the lookup plugins.
 // Both Cloudflare and Google speak the same "application/dns-json" dialect.
 
+import { parseIPv6 } from './har-util.js';
+
 export const RESOLVERS = {
   cloudflare: 'https://cloudflare-dns.com/dns-query',
   google: 'https://dns.google/resolve',
@@ -45,25 +47,33 @@ export function txtValue(data = '') {
 export const stripDot = (s = '') => String(s).replace(/\.$/, '');
 
 export function expandIPv6(ip) {
-  const [head, tail] = ip.split('::');
-  const h = head ? head.split(':') : [];
-  const t = tail !== undefined && tail ? tail.split(':') : [];
-  const fill = tail !== undefined ? Array(8 - h.length - t.length).fill('0') : [];
-  return [...h, ...fill, ...t].map((g) => g.padStart(4, '0')).join(':');
+  const raw = String(ip ?? '').trim().replace(/^\[|\]$/g, '');
+  const groups = parseIPv6(raw);
+  if (!groups) return '';
+  return groups.map((n) => n.toString(16).padStart(4, '0')).join(':');
 }
 
 function nibbles(ip) {
-  return expandIPv6(ip).replace(/:/g, '').split('').reverse().join('.');
+  const expanded = expandIPv6(ip);
+  return expanded ? expanded.replace(/:/g, '').split('').reverse().join('.') : '';
 }
 
 /** PTR query name for an IP. */
 export function reverseName(ip) {
-  return ip.includes(':') ? `${nibbles(ip)}.ip6.arpa` : `${ip.split('.').reverse().join('.')}.in-addr.arpa`;
+  const s = String(ip ?? '').trim().replace(/^\[|\]$/g, '');
+  if (s.includes(':')) {
+    const n = nibbles(s);
+    return n ? `${n}.ip6.arpa` : '';
+  }
+  return `${s.split('.').reverse().join('.')}.in-addr.arpa`;
 }
 
 /** Team Cymru IP→ASN query name (answered over plain DNS, so DoH works). */
 export function cymruOriginName(ip) {
-  return ip.includes(':')
-    ? `${nibbles(ip)}.origin6.asn.cymru.com`
-    : `${ip.split('.').reverse().join('.')}.origin.asn.cymru.com`;
+  const s = String(ip ?? '').trim().replace(/^\[|\]$/g, '');
+  if (s.includes(':')) {
+    const n = nibbles(s);
+    return n ? `${n}.origin6.asn.cymru.com` : '';
+  }
+  return `${s.split('.').reverse().join('.')}.origin.asn.cymru.com`;
 }

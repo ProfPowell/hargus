@@ -375,8 +375,12 @@ test('recheck: a breakpoint item is judged by its own edge view', () => {
 
 test('isLocalUrl: loopback, private ranges, .local and .internal names', () => {
   for (const u of ['http://0.0.0.0:3000/', 'http://127.4.5.6/', 'http://10.0.0.8/', 'http://172.16.0.1/', 'http://172.31.255.255/', 'http://192.168.1.20:8080/',
-    'http://[fd12:3456::1]/', 'http://[fc00::1]/', 'http://[fe80::1]/', 'http://[febf::1]/', 'http://mac-mini.local/', 'http://app.internal/']) assert.equal(isLocalUrl(u), true, u);
-  for (const u of ['http://172.32.0.1/', 'http://172.15.0.1/', 'http://11.0.0.1/', 'http://192.169.0.1/', 'http://[fec0::1]/', 'http://[2001:db8::1]/', 'https://local.example.com/', 'https://internal.example.com/', 'http://128.0.0.1/']) {
+    'http://169.254.169.254/', 'http://100.64.0.1/', 'http://[::]/', 'http://[::ffff:127.0.0.1]/', 'http://[::ffff:10.0.0.1]/', 'http://[::ffff:7f00:1]/',
+    'http://[fd12:3456::1]/', 'http://[fc00::1]/', 'http://[fe80::1]/', 'http://[fe81::1]/', 'http://[febf::1]/',
+    'http://mac-mini.local/', 'http://app.internal/', 'http://router.home.arpa/']) assert.equal(isLocalUrl(u), true, u);
+  for (const u of ['http://172.32.0.1/', 'http://172.15.0.1/', 'http://11.0.0.1/', 'http://192.169.0.1/',
+    'http://[fc::1]/', 'http://[fe8::1]/', 'http://[fec0::1]/', 'http://[2001:db8::1]/',
+    'https://local.example.com/', 'https://internal.example.com/', 'http://128.0.0.1/']) {
     assert.equal(isLocalUrl(u), false, u);
   }
 });

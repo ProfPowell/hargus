@@ -722,3 +722,26 @@ test('a page recorded with a trailing slash is listed, scoped and rechecked at t
   assert.equal(out.statuses[itemId('css', 'small-targets', '/about/')].status, 'fixed');
   assert.equal(out.exitCode, 0);
 });
+
+test('pagesToCheck / recheckSite reject authority-escape and protocol-relative page paths in crafted punch lists', () => {
+  const crafted = {
+    meta: {
+      v: 2, kind: 'site', url: ORIGIN, capturedAt: '2026-10-01T00:00:00Z', settings: {}, ran: ['css'],
+      pages: [
+        { path: '/', name: 'Home', kind: null, typeId: null, stands: [] },
+        { path: '@attacker.example/x', name: 'At', kind: null, typeId: null, stands: [] },
+        { path: ':9222/json', name: 'Port', kind: null, typeId: null, stands: [] },
+        { path: '//evil.example/x', name: 'ProtoRel', kind: null, typeId: null, stands: [] },
+        { path: '/\\evil.example/x', name: 'Backslash', kind: null, typeId: null, stands: [] },
+        { path: 'https://evil.example/x', name: 'FullUrl', kind: null, typeId: null, stands: [] },
+        { path: '/about', name: 'About', kind: null, typeId: null, stands: [] },
+      ],
+      notRecorded: [], items: {}, site: {}, dismissed: [], dismissedPages: [],
+    },
+    visibleIds: new Set(),
+    visiblePages: new Set(['/', '@attacker.example/x', ':9222/json', '//evil.example/x', '/\\evil.example/x', 'https://evil.example/x', '/about']),
+  };
+  assert.deepEqual(pagesToCheck(crafted, {}), { paths: ['/', '/about'] });
+  const out = recheckSite(crafted, results({ '/': { css: CSS() }, '/about': { css: CSS() } }), { base: ORIGIN, now: NOW });
+  assert.deepEqual(out.punch.pages.map((p) => p.path), ['/', '/about']);
+});

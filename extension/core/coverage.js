@@ -19,6 +19,7 @@ const noHash = (u) => String(u || '').split('#')[0];
 function unusedOf(ranges) {
   const points = [];
   for (const r of ranges) {
+    if (!(r && r.endOffset > r.startOffset)) continue;
     points.push({ offset: r.startOffset, start: true, r });
     points.push({ offset: r.endOffset, start: false, r });
   }

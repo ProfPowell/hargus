@@ -34,7 +34,11 @@ test('constants', () => {
 test('normalizeLink folds the ways one page is linked', () => {
   const b = 'https://S.test/dir/';
   for (const h of ['/a', '/a/', '/a#x', '/a?utm=1', 'https://s.test/a/index.html', '//S.TEST/a']) assert.equal(normalizeLink(h, b), 'https://s.test/a');
-  for (const h of ['mailto:a@b.c', 'https://other.test/a', '/f.pdf', '/account/logout', 'javascript:void(0)']) assert.equal(normalizeLink(h, b), null);
+  for (const h of [
+    'mailto:a@b.c', 'https://other.test/a', '/f.pdf', '/account/logout', 'javascript:void(0)',
+    '/%6cogout', '/account/%73ign-out', '/?action=%64elete', '/%256cogout', '/%ZZ/%6cogout', '/doc%2epdf',
+  ]) assert.equal(normalizeLink(h, b), null, h);
+  assert.equal(normalizeLink('/%ZZ/about', b), 'https://s.test/%ZZ/about');
   assert.equal(normalizeLink('/', b), 'https://s.test/');
   assert.equal(normalizeLink('/index.php', b), 'https://s.test/');
 });
@@ -289,7 +293,7 @@ test('plainFetcher: no cookies, the Accept header, HTML only', async () => {
   const res = await plainFetcher({ fetch: slowFetch(0, calls) })('https://s.test/a');
   assert.deepEqual([res.status, res.url, res.html], [200, 'https://s.test/a', body()]);
   const { init } = calls[0];
-  assert.deepEqual([init.credentials, init.redirect], ['omit', 'follow']);
+  assert.deepEqual([init.credentials, init.redirect], ['omit', 'manual']);
   assert.match(init.headers.Accept, /^text\/html,/);
   assert.ok(init.signal instanceof AbortSignal);
   const pdf = async (url) => ({ status: 200, url, headers: { get: () => 'application/pdf' }, text: async () => { throw new Error('not read'); } });
@@ -313,4 +317,93 @@ test('plainFetcher: a request that hangs ends as "did not finish loading"; Stop 
   const s = await discover({ startUrl: BASE, startHtml: startPage('/a', '/slow', '/b'), fetchPage: stoppable, sleep: async () => {}, stopped: () => stop.signal.aborted });
   assert.ok(Date.now() - t < 1_000, 'at once, not when the page answers');
   assert.deepEqual([s.read, s.notRead, s.stoppedBy, s.unreadable.length], [1, 2, 'user', 0]);
+});
+
+test('plainFetcher: follows same-host redirects, blocks off-host/private redirects, caps hops, and handles opaqueredirect safely', async () => {
+  // Same-host redirect succeeds:
+  const sameHostCalls = [];
+  const sameHostFetch = async (url) => {
+    sameHostCalls.push(url);
+    if (url === 'https://s.test/old') return { status: 301, url, headers: { get: (k) => (k.toLowerCase() === 'location' ? '/new' : '') } };
+    return { status: 200, url, headers: { get: () => 'text/html' }, text: async () => body() };
+  };
+  const ok = await plainFetcher({ fetch: sameHostFetch })('https://s.test/old');
+  assert.deepEqual(sameHostCalls, ['https://s.test/old', 'https://s.test/new']);
+  assert.equal(ok.url, 'https://s.test/new');
+  assert.equal(ok.html, body());
+
+  // Public host redirecting to private/loopback/metadata hosts is blocked BEFORE contacting the private target:
+  for (const target of [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://127.0.0.1:8080/admin',
+    'http://[::ffff:10.0.0.1]/secret',
+    'http://localhost/internal',
+    'http://router.home.arpa/',
+  ]) {
+    const calls = [];
+    const fetch = async (url) => {
+      calls.push(url);
+      return { status: 302, url, headers: { get: (k) => (k.toLowerCase() === 'location' ? target : '') } };
+    };
+    const err = await plainFetcher({ fetch })('https://s.test/redir').catch((e) => e);
+    assert.equal(err.reason, 'redirect to private network', target);
+    assert.deepEqual(calls, ['https://s.test/redir'], `must never fetch ${target}`);
+  }
+
+  // Off-host redirect is blocked BEFORE contacting the other host:
+  const offCalls = [];
+  const offErr = await plainFetcher({
+    fetch: async (url) => {
+      offCalls.push(url);
+      return { status: 302, url, headers: { get: (k) => (k.toLowerCase() === 'location' ? 'https://other.test/x' : '') } };
+    },
+  })('https://s.test/away').catch((e) => e);
+  assert.equal(offErr.reason, 'redirected to another site');
+  assert.deepEqual(offCalls, ['https://s.test/away']);
+
+  // Redirect loop capped at 10 hops:
+  let loopCalls = 0;
+  const loopErr = await plainFetcher({
+    fetch: async (url) => {
+      loopCalls++;
+      return { status: 302, url, headers: { get: (k) => (k.toLowerCase() === 'location' ? `/hop-${loopCalls}` : '') } };
+    },
+  })('https://s.test/hop-0').catch((e) => e);
+  assert.equal(loopErr.reason, 'too many redirects');
+  assert.equal(loopCalls, 11);
+
+  // opaqueredirect on a public host is cancelled and rejected without falling back to redirect:'follow':
+  let cancelled = false;
+  const opaqueCalls = [];
+  const opaqueErr = await plainFetcher({
+    fetch: async (url, init) => {
+      opaqueCalls.push({ url, redirect: init.redirect });
+      return { type: 'opaqueredirect', status: 0, url: '', body: { cancel: async () => { cancelled = true; } } };
+    },
+  })('https://s.test/opaque').catch((e) => e);
+  assert.equal(opaqueErr.reason, 'redirect could not be verified');
+  assert.equal(cancelled, true);
+  assert.deepEqual(opaqueCalls, [{ url: 'https://s.test/opaque', redirect: 'manual' }]);
+
+  // opaqueredirect on a local/private host follows same-host safely, still blocking off-host:
+  const localCalls = [];
+  const localOk = await plainFetcher({
+    fetch: async (url, init) => {
+      localCalls.push(init.redirect);
+      if (init.redirect === 'manual') return { type: 'opaqueredirect', status: 0, url: '' };
+      return { status: 200, url: 'http://localhost:3000/new', headers: { get: () => 'text/html' }, text: async () => body() };
+    },
+  })('http://localhost:3000/old');
+  assert.deepEqual(localCalls, ['manual', 'follow']);
+  assert.equal(localOk.url, 'http://localhost:3000/new');
+
+  let localOffCancelled = false;
+  const localOffErr = await plainFetcher({
+    fetch: async (url, init) => {
+      if (init.redirect === 'manual') return { type: 'opaqueredirect', status: 0, url: '' };
+      return { status: 200, url: 'https://other.test/x', body: { cancel: async () => { localOffCancelled = true; } }, headers: { get: () => 'text/html' }, text: async () => body() };
+    },
+  })('http://localhost:3000/away').catch((e) => e);
+  assert.equal(localOffErr.reason, 'redirected to another site');
+  assert.equal(localOffCancelled, true);
 });

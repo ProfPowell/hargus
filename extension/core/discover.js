@@ -2,6 +2,7 @@
 // Same host only, one click from the start page; nothing here grades a page, it only collects signals.
 
 import { pageSignals, isShell } from './page-signals.js';
+import { isPrivateHost } from './har-util.js';
 import { SKIP } from '../plugins/links.js';
 
 export const MAX_PAGES = 100;
@@ -14,11 +15,27 @@ export const PLAIN_TIMEOUT_MS = 20_000;
 export const LATE = 'did not finish loading';
 export const OFF_SITE = 'redirected to another site';
 const ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+const MAX_REDIRECTS = 10;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const cancel = (res) => res?.body?.cancel?.().catch?.(() => {});
 
 const NOT_HTML = /\.(?:pdf|jpe?g|png|gif|webp|svg|zip|mp4|mp3|docx?|xlsx?|pptx?|css|js|json|xml|ico)$/i;
 const BOT_TITLE = /just a moment|attention required|access denied|verify you are human|sign in|log in/i;
 const PASSWORD = /<input\b[^>]*\btype\s*=\s*["']?password\b/i;
 const THIN = 150; // a sign-in or bot-check page has fewer words than this
+
+function decodeSafe(s) {
+  let cur = String(s || '');
+  for (let i = 0; i < 2; i++) {
+    let next;
+    try { next = decodeURIComponent(cur); } catch {
+      next = cur.replace(/%[0-9a-f]{2}/gi, (m) => { try { return decodeURIComponent(m); } catch { return m; } });
+    }
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
 
 /** One URL for every way a page is linked, or null when it is not a page to read on the base's site. */
 export function normalizeLink(href, base) {
@@ -26,7 +43,9 @@ export function normalizeLink(href, base) {
   let b;
   try { b = new URL(base); u = new URL(String(href).trim(), b); } catch { return null; }
   if (!/^https?:$/.test(u.protocol) || u.host !== b.host) return null;
-  if (SKIP.test(u.pathname + u.search) || NOT_HTML.test(u.pathname)) return null;
+  const raw = u.pathname + u.search;
+  const decoded = decodeSafe(raw);
+  if (SKIP.test(raw) || SKIP.test(decoded) || NOT_HTML.test(u.pathname) || NOT_HTML.test(decodeSafe(u.pathname))) return null;
   const path = u.pathname.replace(/\/index\.(?:html?|php|aspx?)$/i, '/').replace(/\/+$/, '');
   return `${u.protocol}//${u.host}${path || '/'}`;
 }
@@ -96,20 +115,73 @@ export function shouldOfferTabs({ startFailed, discovery, grouping, via }) {
 }
 
 /**
- * How discovery reads a page by plain request: no cookies, redirects followed (a redirect to another site is then
- * listed, not read), HTML only. Each request ends after `timeoutMs` as "did not finish loading"; `signal` (Stop) ends
- * the request under way, which discovery counts as not read.
+ * How discovery reads a page by plain request: no cookies, same-host redirects followed manually up to 10 hops
+ * (blocking redirects off-host or to private networks when starting from a public host), HTML only. Each request ends
+ * after `timeoutMs` as "did not finish loading"; `signal` (Stop) ends the request under way, which discovery counts as
+ * not read.
  * @param {{ fetch?: typeof globalThis.fetch, signal?: AbortSignal, timeoutMs?: number }} [opts]
  */
 export function plainFetcher({ fetch = globalThis.fetch, signal, timeoutMs = PLAIN_TIMEOUT_MS } = {}) {
   return async (url) => {
+    let start;
+    try { start = new URL(url); } catch { throw Object.assign(new Error('invalid URL'), { reason: 'request failed' }); }
+    if (!/^https?:$/i.test(start.protocol)) throw Object.assign(new Error('unsupported URL scheme'), { reason: 'request failed' });
+    const blockPrivate = !isPrivateHost(start.hostname);
     const timeout = AbortSignal.timeout(timeoutMs);
+    const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const assertAllowedTarget = (targetUrl) => {
+      let next;
+      try { next = new URL(targetUrl); } catch { throw Object.assign(new Error('invalid redirect URL'), { reason: 'invalid redirect URL' }); }
+      if (!/^https?:$/i.test(next.protocol)) throw Object.assign(new Error(OFF_SITE), { reason: OFF_SITE });
+      if (blockPrivate && isPrivateHost(next.hostname)) {
+        throw Object.assign(new Error('redirect to private network'), { reason: 'redirect to private network' });
+      }
+      if (next.host !== start.host) throw Object.assign(new Error(OFF_SITE), { reason: OFF_SITE });
+      return next;
+    };
     try {
-      const res = await fetch(url, {
-        credentials: 'omit', redirect: 'follow', headers: { Accept: ACCEPT }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      const html = /html/i.test(res.headers.get('content-type') || '') ? await res.text() : null;
-      return { status: res.status, url: res.url, html };
+      let currentUrl = start.href;
+      for (let hops = 0; ; hops++) {
+        const res = await fetch(currentUrl, {
+          credentials: 'omit', redirect: 'manual', headers: { Accept: ACCEPT }, signal: reqSignal,
+        });
+        if (res.type === 'opaqueredirect') {
+          cancel(res);
+          // In Chromium, redirect:'manual' hides Location as opaqueredirect: never fall back to redirect:'follow'
+          // from a public host, as doing so would connect to private/off-host targets before inspection.
+          if (blockPrivate) {
+            throw Object.assign(new Error('redirect could not be verified'), { reason: 'redirect could not be verified' });
+          }
+          const followed = await fetch(currentUrl, {
+            credentials: 'omit', redirect: 'follow', headers: { Accept: ACCEPT }, signal: reqSignal,
+          });
+          const finalUrl = followed.url || currentUrl;
+          try { assertAllowedTarget(finalUrl); } catch (e) { cancel(followed); throw e; }
+          const html = /html/i.test(followed.headers?.get?.('content-type') || '') ? await followed.text() : null;
+          if (html == null) cancel(followed);
+          return { status: followed.status, url: finalUrl, html };
+        }
+        if (REDIRECT_STATUSES.has(res.status)) {
+          const location = res.headers?.get?.('location');
+          if (!location) {
+            cancel(res);
+            return { status: res.status, url: res.url || currentUrl, html: null };
+          }
+          cancel(res);
+          if (hops >= MAX_REDIRECTS) throw Object.assign(new Error('too many redirects'), { reason: 'too many redirects' });
+          let resolved;
+          try { resolved = new URL(location, currentUrl).href; } catch {
+            throw Object.assign(new Error('invalid redirect URL'), { reason: 'invalid redirect URL' });
+          }
+          currentUrl = assertAllowedTarget(resolved).href;
+          continue;
+        }
+        const finalUrl = res.url || currentUrl;
+        try { assertAllowedTarget(finalUrl); } catch (e) { cancel(res); throw e; }
+        const html = /html/i.test(res.headers?.get?.('content-type') || '') ? await res.text() : null;
+        if (html == null) cancel(res);
+        return { status: res.status, url: finalUrl, html };
+      }
     } catch (e) {
       if (timeout.aborted && !signal?.aborted) throw Object.assign(new Error(LATE), { reason: LATE });
       throw e;

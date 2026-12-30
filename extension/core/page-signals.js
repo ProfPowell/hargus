@@ -2,7 +2,8 @@
 // crawl would follow. Later steps group pages into types from these. A regex tag scanner is enough here; this is
 // not a parser, and a malformed page just yields rougher numbers.
 
-const TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+const tagRe = () => /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+const ATTR_RE = new Map();
 const SKELETON_TAGS = new Set(['section', 'div', 'article', 'aside', 'form', 'ul', 'table']);
 const OUTLINE_TAGS = new Set(['section', 'article', 'aside', 'form', 'ul', 'ol', 'dl', 'table', 'figure', 'blockquote',
   'details', 'nav', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'img']);
@@ -16,7 +17,13 @@ function clean(html) {
 }
 
 function attr(attrs, name) {
-  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
+  let re = ATTR_RE.get(name);
+  if (!re) {
+    const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    re = new RegExp(`(?:^|\\s)${esc}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+    ATTR_RE.set(name, re);
+  }
+  const m = re.exec(attrs);
   return m ? (m[1] ?? m[2] ?? m[3]) : null;
 }
 
@@ -35,8 +42,8 @@ function removeElements(html, names) {
   let out = '';
   let last = 0;
   let depth = 0;
-  TAG.lastIndex = 0;
-  for (let m; (m = TAG.exec(html));) {
+  const tag = tagRe();
+  for (let m; (m = tag.exec(html));) {
     if (!names.has(m[2].toLowerCase())) continue;
     if (!m[1]) {
       if (depth++ === 0) out += html.slice(last, m.index);
@@ -73,8 +80,8 @@ function elementsOf(fragment, name) {
   const parts = [];
   let depth = 0;
   let from = 0;
-  TAG.lastIndex = 0;
-  for (let m; (m = TAG.exec(fragment));) {
+  const tag = tagRe();
+  for (let m; (m = tag.exec(fragment));) {
     if (m[2].toLowerCase() !== name) continue;
     if (!m[1]) { if (depth++ === 0) from = m.index + m[0].length; }
     else if (depth > 0 && --depth === 0) parts.push(fragment.slice(from, m.index));
@@ -85,8 +92,8 @@ function elementsOf(fragment, name) {
 
 function visibleFields(fragment) {
   let n = 0;
-  TAG.lastIndex = 0;
-  for (let m; (m = TAG.exec(fragment));) {
+  const re = tagRe();
+  for (let m; (m = re.exec(fragment));) {
     if (m[1]) continue;
     const tag = m[2].toLowerCase();
     if (tag === 'select' || tag === 'textarea') n++;
@@ -100,8 +107,8 @@ function visibleFields(fragment) {
 
 function skeletonOf(fragment) {
   const tokens = new Set();
-  TAG.lastIndex = 0;
-  for (let m; (m = TAG.exec(fragment));) {
+  const re = tagRe();
+  for (let m; (m = re.exec(fragment));) {
     if (m[1] || !SKELETON_TAGS.has(m[2].toLowerCase())) continue;
     for (const t of (attr(m[3], 'class') || '').split(/\s+/)) {
       if (!t || /\d{3,}/.test(t)) continue;
@@ -116,8 +123,8 @@ function skeletonOf(fragment) {
 function outlineOf(fragment) {
   const tokens = new Set();
   const open = []; // structural ancestors, nearest last
-  TAG.lastIndex = 0;
-  for (let m; (m = TAG.exec(fragment));) {
+  const re = tagRe();
+  for (let m; (m = re.exec(fragment));) {
     const tag = m[2].toLowerCase();
     if (!OUTLINE_TAGS.has(tag)) continue;
     if (m[1]) {
@@ -139,8 +146,8 @@ function round2(n) {
 function linksOf(doc, base) {
   const links = [];
   let navDepth = 0;
-  TAG.lastIndex = 0;
-  for (let m; (m = TAG.exec(doc));) {
+  const re = tagRe();
+  for (let m; (m = re.exec(doc));) {
     const tag = m[2].toLowerCase();
     if (tag === 'header' || tag === 'nav') {
       navDepth = Math.max(0, navDepth + (m[1] ? -1 : 1));
@@ -159,8 +166,8 @@ function linksOf(doc, base) {
 
 function hreflangsOf(doc, base) {
   const out = [];
-  TAG.lastIndex = 0;
-  for (let m; (m = TAG.exec(doc));) {
+  const re = tagRe();
+  for (let m; (m = re.exec(doc));) {
     if (m[1] || m[2].toLowerCase() !== 'link') continue;
     if (!/\balternate\b/i.test(attr(m[3], 'rel') || '') || !attr(m[3], 'hreflang')) continue;
     const href = attr(m[3], 'href');

@@ -173,3 +173,17 @@ test('buildCoverage: a per-kind skip replaces that kind only', () => {
   assert.deepEqual(c.js, { skipped: JS_UNAVAILABLE });
   assert.deepEqual(Object.keys(c.css).sort(), ['fileCount', 'files', 'totalBytes', 'unusedBytes']);
 });
+
+test('jsFiles: zero-length and inverted ranges do not corrupt unused byte counts', () => {
+  const [f1] = jsFiles([script('https://www.example.com/z1.js', fn([0, 100, 1], [50, 50, 0], [80, 60, 0]))], { documentUrl: DOC });
+  assert.equal(f1.bytes, 100);
+  assert.equal(f1.unusedBytes, 0);
+
+  const [f2] = jsFiles([script('https://www.example.com/z2.js', fn([0, 100, 0], [40, 40, 1], [70, 70, 1]))], { documentUrl: DOC });
+  assert.equal(f2.bytes, 100);
+  assert.equal(f2.unusedBytes, 100);
+
+  const [f3] = jsFiles([script('https://www.example.com/z3.js', fn([0, 200, 1], [50, 150, 0], [100, 100, 1]))], { documentUrl: DOC });
+  assert.equal(f3.bytes, 200);
+  assert.equal(f3.unusedBytes, 100);
+});

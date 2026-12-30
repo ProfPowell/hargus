@@ -53,3 +53,18 @@ test('isShell: a thin outline too, so a class-less page with structure is not a 
   assert.equal(isShell(pageSignals('<main><h1>Loading</h1><p>Please wait</p></main>', 'https://s.test/')), true);
   assert.equal(isShell({ words: 3, skeleton: [] }), true, 'signals without an outline (older data) read as before');
 });
+
+test('pageSignals repeated scans are stateless across calls and handle mixed quote/attribute formats', () => {
+  const html1 = '<html lang="fr"><head><link rel="alternate" hreflang=es href=\'/es\'></head><body><header><nav><a href="/nav">Nav</a></nav></header><main><form><input type=email><input type="hidden"><select></select></form><div class="card-1 wrap"><a href="/body">Body</a></div></main></body></html>';
+  const html2 = '<html lang="en"><body><main><article><h1>Hi</h1><p>one two</p></article></main></body></html>';
+  const a1 = pageSignals(html1, 'https://s.test/');
+  const b1 = pageSignals(html2, 'https://s.test/two');
+  const a2 = pageSignals(html1, 'https://s.test/');
+  assert.deepEqual(a2, a1);
+  assert.equal(a1.lang, 'fr');
+  assert.deepEqual(a1.hreflang, ['https://s.test/es']);
+  assert.equal(a1.fields, 2);
+  assert.deepEqual(a1.skeleton, ['card-#', 'wrap']);
+  assert.equal(b1.lang, 'en');
+  assert.deepEqual(b1.outline, ['article', 'article>h1', 'article>p']);
+});

@@ -147,3 +147,14 @@ test('class-less pages with real structure are not empty shells, however few the
   assert.equal(g.shell, false);
   assert.deepEqual(typesOf(g), [['/gallery/a', '/gallery/b', '/gallery/c'], ['/posts/x', '/posts/y']]);
 });
+
+test('groupPages handles malformed hreflang and page URLs without throwing', () => {
+  const start = sig('/', ['h', 'i', 'j'], { hreflang: ['not a valid url', '', 'https://s.test/de'] });
+  const pages = [start, sig('/de', ['h', 'i', 'j']), { ...sig('/bad', ['q', 'r']), url: '::not-a-url::' }];
+  const g = groupPages(pages, { start: 'https://s.test/' });
+  assert.deepEqual(g.start.languageVersions, ['https://s.test/de']);
+  assert.deepEqual(g.singles.map((s) => s.id), ['/bad']);
+  // Malformed start URL also does not throw
+  const g2 = groupPages([], { start: 'not a valid start url' });
+  assert.equal(g2.start.id, '/');
+});

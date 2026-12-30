@@ -35,9 +35,13 @@ function byPath(a, b) {
 
 // One spelling per page: no fragment, no trailing slash.
 function urlKey(url) {
-  const u = new URL(url);
-  u.hash = '';
-  return u.origin + (u.pathname.replace(/\/+$/, '') || '/') + u.search;
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    return u.origin + (u.pathname.replace(/\/+$/, '') || '/') + u.search;
+  } catch {
+    return String(url ?? '').trim().split('#')[0].replace(/\/+$/, '');
+  }
 }
 
 function median(values) {
@@ -146,8 +150,10 @@ function cluster(pages) {
 export function groupPages(pages, { start }) {
   const startKey = urlKey(start);
   const sorted = [...pages].sort(byPath);
+  let startPath = '/';
+  try { startPath = new URL(start).pathname.replace(/\/+$/, '') || '/'; } catch { /* malformed start URL */ }
   const home = sorted.find((p) => urlKey(p.url) === startKey)
-    || { url: start, path: new URL(start).pathname.replace(/\/+$/, '') || '/', title: '', words: 0, linkShare: 0, formShare: 0, skeleton: [], hreflang: [] };
+    || { url: start, path: startPath, title: '', words: 0, linkShare: 0, formShare: 0, skeleton: [], hreflang: [] };
   const rest = sorted.filter((p) => p !== home && urlKey(p.url) !== startKey);
 
   // A language version looks like the start page and shows it is another language: the start page lists it as

@@ -120,14 +120,14 @@ export function status(score) {
 function metricInput(areaId, results) {
   const lab = results.pagespeed?.status === 'ok' ? results.pagespeed.data?.lab?.scores : null;
   if (areaId === 'performance') {
-    if (lab?.performance != null) return { label: 'Lighthouse performance', score: Math.round(lab.performance * 100) };
+    if (Number.isFinite(lab?.performance)) return { label: 'Lighthouse performance', score: Math.round(lab.performance * 100) };
     const ratings = results.vitals?.status === 'ok'
       ? Object.values(results.vitals.data?.ratings || {}).map(normRating).filter(Boolean) : [];
     if (ratings.length) {
       return { label: 'Web vitals ratings', score: Math.round(ratings.reduce((n, r) => n + RATING_SCORE[r], 0) / ratings.length) };
     }
   }
-  if (areaId === 'accessibility' && lab?.accessibility != null) {
+  if (areaId === 'accessibility' && Number.isFinite(lab?.accessibility)) {
     return { label: 'Lighthouse accessibility', score: Math.round(lab.accessibility * 100) };
   }
   if (areaId === 'sustainability' && results.carbon?.status === 'ok') {

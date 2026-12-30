@@ -337,7 +337,8 @@ function pagesOf({ meta, visiblePages, visibleIds }) {
   const dismissedPages = [...before];
   const damaged = new Set();
   for (const p of meta.pages) {
-    if (!isObj(p) || typeof p.path !== 'string' || seen.has(p.path) || before.has(p.path)) continue;
+    if (!isObj(p) || typeof p.path !== 'string' || !p.path.startsWith('/') || p.path.startsWith('//') || p.path.startsWith('/\\') ||
+        seen.has(p.path) || before.has(p.path)) continue;
     seen.add(p.path);
     if (visiblePages.has(safeUrl(p.path))) live.push(p);
     else if (listed.has(p.path)) { live.push(p); damaged.add(p.path); }

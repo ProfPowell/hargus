@@ -550,3 +550,14 @@ test('a skipped Link check supersedes nothing: the reading scores as without it'
   assert.deepEqual(withSkipped.areas, plain.areas);
   assert.equal(plain.areas.build.counts.medium, 1);
 });
+
+test('non-finite Lighthouse performance/accessibility scores do not poison area or overall scores', () => {
+  const vitals = ok('vitals', [], { data: { ratings: { lcp: 'good', cls: 'good' } } });
+  const pagespeed = ok('pagespeed', [], { data: { lab: { scores: { performance: NaN, accessibility: Infinity } } } });
+  const s = scoreReading(reading({ vitals, pagespeed, 'a11y-basics': ok('a11y-basics') }), getPlugins());
+  assert.equal(s.areas.performance.score, 100);
+  assert.deepEqual(s.areas.performance.inputs.map((i) => i.label), ['Findings', 'Web vitals ratings']);
+  assert.equal(s.areas.accessibility.score, 100);
+  assert.deepEqual(s.areas.accessibility.inputs.map((i) => i.label), ['Findings']);
+  assert.equal(s.overall.score, 100);
+});
