@@ -197,3 +197,106 @@ test('nothing measured: savings are "not measured" with no rating', async () => 
   assert.equal(out.data.totals.measured, 0);
   assert.deepEqual(out.summary[1], { label: 'Potential savings', value: 'not measured' });
 });
+
+test('images S14: public page skips private-host and non-http(s) images; private page allows local http(s) images only', async () => {
+  const badUrls = ['http://127.0.0.1/secret.jpg', 'http://169.254.169.254/meta.png', 'http://nas.local/photo.jpg', 'file:///etc/passwd.png', 'blob:https://s.test/abc.png'];
+  const pubReading = { log: { entries: [entry(`${S}ok.jpg`, 50_000, 'image/jpeg'), ...badUrls.map((u) => entry(u, 50_000, 'image/jpeg'))], _harplus: {} } };
+  const pubCollected = { images: [img(`${S}ok.jpg`, 400, 300, 400, 300), ...badUrls.map((u) => img(u, 400, 300, 400, 300))], lcp: null };
+  const pubCalls = [];
+  setImageEnv(fakeEnv());
+  try {
+    await plugin.run(pubReading, {
+      collected: pubCollected, util, target: { finalUrl: 'https://s.test/' },
+      fetch: async (u) => { pubCalls.push(u); return { ok: true, status: 200, blob: async () => ({}) }; },
+      skip: (m) => { throw new Error(m); },
+    });
+  } finally { setImageEnv(); }
+  assert.deepEqual(pubCalls, [`${S}ok.jpg`]);
+
+  // Private page may fetch local http(s) images, but still rejects non-http(s) schemes.
+  const privReading = { log: { entries: [entry('http://localhost:3000/hero.jpg', 50_000, 'image/jpeg'), entry('file:///etc/passwd.png', 50_000, 'image/png')], _harplus: {} } };
+  const privCollected = { images: [img('http://localhost:3000/hero.jpg', 400, 300, 400, 300), img('file:///etc/passwd.png', 400, 300, 400, 300)], lcp: null };
+  const privCalls = [];
+  setImageEnv(fakeEnv());
+  try {
+    await plugin.run(privReading, {
+      collected: privCollected, util, target: { finalUrl: 'http://localhost:3000/' },
+      fetch: async (u) => { privCalls.push(u); return { ok: true, status: 200, blob: async () => ({}) }; },
+      skip: (m) => { throw new Error(m); },
+    });
+  } finally { setImageEnv(); }
+  assert.deepEqual(privCalls, ['http://localhost:3000/hero.jpg']);
+
+  // Redirect from a public image URL into a private host cancels the body and fails that image.
+  let cancelled = false;
+  const redirReading = { log: { entries: [entry(`${S}redir.jpg`, 50_000, 'image/jpeg')], _harplus: {} } };
+  setImageEnv(fakeEnv());
+  let redirOut;
+  try {
+    redirOut = await plugin.run(redirReading, {
+      util,
+      target: { finalUrl: 'https://s.test/' },
+      collected: { images: [img(`${S}redir.jpg`, 400, 300, 400, 300)], lcp: null },
+      fetch: async () => ({ ok: true, status: 200, url: 'http://169.254.169.254/latest/meta-data/', body: { cancel: async () => { cancelled = true; } }, blob: async () => ({}) }),
+      skip: (m) => { throw new Error(m); },
+    });
+  } finally { setImageEnv(); }
+  assert.equal(cancelled, true);
+  assert.equal(redirOut.data.images[0].encodeError, 'redirect to private network');
+});
+
+test('images #24: zero naturalHeight or neededHeight images are excluded from re-encoding', async () => {
+  const zeroReading = { log: { entries: [entry(`${S}h0.jpg`, 50_000, 'image/jpeg'), entry(`${S}ok.jpg`, 50_000, 'image/jpeg')], _harplus: {} } };
+  const zeroCollected = { images: [img(`${S}h0.jpg`, 400, 0, 400, 0), img(`${S}ok.jpg`, 400, 300, 400, 300)], lcp: null };
+  const calls = [];
+  setImageEnv(fakeEnv());
+  try {
+    const out = await plugin.run(zeroReading, {
+      collected: zeroCollected, util, target: { finalUrl: 'https://s.test/' },
+      fetch: async (u) => { calls.push(u); return { ok: true, status: 200, blob: async () => ({}) }; },
+      skip: (m) => { throw new Error(m); },
+    });
+    assert.deepEqual(calls, [`${S}ok.jpg`]);
+    assert.equal(out.data.totals.measured, 1);
+  } finally { setImageEnv(); }
+});
+
+test('images #14: collect() disconnects PerformanceObserver in finally on normal completion and error', async () => {
+  const saved = {
+    PerformanceObserver: globalThis.PerformanceObserver,
+    performance: globalThis.performance,
+    document: globalThis.document,
+    getComputedStyle: globalThis.getComputedStyle,
+    devicePixelRatio: globalThis.devicePixelRatio,
+    innerHeight: globalThis.innerHeight,
+  };
+  let disconnects = 0;
+  let throwOnObserve = false;
+  globalThis.PerformanceObserver = class {
+    constructor(cb) { this.cb = cb; }
+    observe() {
+      if (throwOnObserve) throw new Error('unsupported');
+      this.cb({ getEntries: () => [{ startTime: 10, url: 'https://s.test/lcp.jpg' }] });
+    }
+    disconnect() { disconnects++; }
+  };
+  globalThis.performance = { getEntriesByName: () => [] };
+  globalThis.document = { images: [] };
+  globalThis.getComputedStyle = () => ({ aspectRatio: 'auto' });
+  globalThis.devicePixelRatio = 1;
+  globalThis.innerHeight = 800;
+  try {
+    const first = await plugin.collect();
+    assert.equal(first.lcp, 'https://s.test/lcp.jpg');
+    assert.equal(disconnects, 1, 'po.disconnect() called after normal completion');
+    throwOnObserve = true;
+    const second = await plugin.collect();
+    assert.equal(second.lcp, null);
+    assert.equal(disconnects, 2, 'po.disconnect() called even when observe() throws');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+});

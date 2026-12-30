@@ -2,13 +2,16 @@
 // site itself and grades its HTTP security headers and practices; results are cached by Mozilla
 // for a minute per host. Off by default because it triggers an external scan of the site.
 
+import { isPrivateHost } from '../core/har-util.js';
 import { HttpError } from '../core/plugin-host.js';
 
 export const GRADE_SEVERITY = (grade) => (/^[DF]/.test(grade) ? 'high' : /^C/.test(grade) ? 'medium' : /^B/.test(grade) ? 'low' : null);
 
 async function run(reading, ctx) {
-  const host = ctx.target.host;
-  if (!host || ctx.util.isIP(host) || !host.includes('.')) ctx.skip('Observatory needs a public hostname');
+  const { host, domain } = ctx.target;
+  if (!host || ctx.util.isIP(host) || !host.includes('.') || isPrivateHost(host) || (domain && isPrivateHost(domain))) {
+    ctx.skip('Observatory needs a public hostname');
+  }
   const base = String(ctx.options.endpoint || 'https://observatory-api.mdn.mozilla.net').replace(/\/$/, '');
   const url = `${base}/api/v2/scan?host=${encodeURIComponent(host)}`;
   const r = await ctx.fetch(url, { method: 'POST', headers: { accept: 'application/json' } });

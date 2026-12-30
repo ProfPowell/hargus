@@ -2,6 +2,8 @@
 // loading hints and the LCP image. In the extension: the largest raster images are fetched (cache first)
 // and re-encoded with the browser's own encoders, so the savings are measured rather than guessed.
 
+import { hostOf, isPrivateHost } from '../core/har-util.js';
+
 let env = globalThis;
 /** Test seam: replace createImageBitmap / OffscreenCanvas (defaults to the real ones). */
 export function setImageEnv(e) { env = e || globalThis; }
@@ -25,16 +27,25 @@ const sum = (xs, k) => xs.reduce((n, x) => n + (x[k] || 0), 0);
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 async function collect() {
-  const lcp = await new Promise((resolve) => {
-    const mark = performance.getEntriesByName('harplus:scroll-start')[0];
-    const cut = mark ? mark.startTime : Infinity;
-    let last = null;
-    try {
-      new PerformanceObserver((list) => { const xs = list.getEntries().filter((e) => e.startTime < cut); if (xs.length) last = xs[xs.length - 1]; })
-        .observe({ type: 'largest-contentful-paint', buffered: true });
-    } catch { /* not supported */ }
-    setTimeout(() => resolve(last ? (last.element?.currentSrc || last.element?.src || last.url || null) : null), 60);
-  });
+  let po = null;
+  let lcp = null;
+  try {
+    lcp = await new Promise((resolve) => {
+      const mark = performance.getEntriesByName('harplus:scroll-start')[0];
+      const cut = mark ? mark.startTime : Infinity;
+      let last = null;
+      try {
+        po = new PerformanceObserver((list) => {
+          const xs = list.getEntries().filter((e) => e.startTime < cut);
+          if (xs.length) last = xs[xs.length - 1];
+        });
+        po.observe({ type: 'largest-contentful-paint', buffered: true });
+      } catch { /* not supported */ }
+      setTimeout(() => resolve(last ? (last.element?.currentSrc || last.element?.src || last.url || null) : null), 60);
+    });
+  } finally {
+    try { po?.disconnect(); } catch { /* ignore */ }
+  }
   const images = [...document.images].slice(0, 200).map((img) => {
     const r = img.getBoundingClientRect();
     const ar = getComputedStyle(img).aspectRatio;
@@ -72,8 +83,21 @@ async function run(reading, ctx) {
     images.push({ ...i, bytes: net.bytes, format: formatOf(net.mime, i.src), neededWidth: need(i.naturalWidth, i.displayWidth), neededHeight: need(i.naturalHeight, i.displayHeight), saving: 0, formatSaving: 0, oversized: false });
   }
 
-  const candidates = images.filter((i) => RASTER.has(i.format) && i.bytes > MIN_BYTES && i.naturalWidth > 0 && i.neededWidth > 0)
-    .sort((a, b) => b.bytes - a.bytes).slice(0, MAX_ENCODE);
+  const pageUrl = ctx.target?.finalUrl || ctx.target?.url || '';
+  const pageIsPrivate = isPrivateHost(hostOf(pageUrl) || ctx.target?.host || '');
+  const fetchable = (src) => {
+    let u;
+    try { u = new URL(src); } catch { return false; }
+    if (!/^https?:$/i.test(u.protocol)) return false;
+    if (!pageIsPrivate && isPrivateHost(u.hostname)) return false;
+    return true;
+  };
+  const candidates = images.filter((i) =>
+    RASTER.has(i.format) && i.bytes > MIN_BYTES &&
+    i.naturalWidth > 0 && i.naturalHeight > 0 &&
+    i.neededWidth > 0 && i.neededHeight > 0 &&
+    fetchable(i.src),
+  ).sort((a, b) => b.bytes - a.bytes).slice(0, MAX_ENCODE);
   const deadline = Date.now() + (env.budgetMs ?? BUDGET_MS);
   const left = () => Math.max(500, deadline - Date.now());
   const within = (p, ms) => {
@@ -88,6 +112,10 @@ async function run(reading, ctx) {
     try {
       const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(left())].filter(Boolean));
       const res = await ctx.fetch(i.src, { cache: 'force-cache', signal });
+      if (!pageIsPrivate && res.url && isPrivateHost(hostOf(res.url))) {
+        res.body?.cancel?.().catch(() => {});
+        throw new Error('redirect to private network');
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       bmp = await within(env.createImageBitmap(await res.blob()), left());
       const encode = (w, h, type, quality) => {

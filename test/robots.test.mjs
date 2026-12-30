@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import meta from '../extension/plugins/meta.js';
-import wellKnown, { parseRobotsFile, groupFor, robotsAllowed, xRobots, CRAWLERS } from '../extension/plugins/well-known.js';
+import wellKnown, { parseRobots, parseRobotsFile, groupFor, robotsAllowed, matchRobotsPattern, xRobots, CRAWLERS } from '../extension/plugins/well-known.js';
 import * as util from '../extension/core/har-util.js';
 import { mockFetch } from './helpers.mjs';
 
@@ -184,4 +184,108 @@ test('no * group: a Googlebot-only block is reported for Googlebot, not hidden',
   const t = out.findings.map((f) => f.title);
   assert.ok(t.includes('This page is blocked for Googlebot by robots.txt'), t.join(' | '));
   assert.ok(!t.some((x) => /blocks all crawlers|allows this page/.test(x)), t.join(' | '));
+});
+
+test('matchRobotsPattern: linear-time glob matching avoids ReDoS and handles edge cases', () => {
+  assert.equal(matchRobotsPattern('/a**b***c$', '/aXXXbYYYc'), true);
+  assert.equal(matchRobotsPattern('/a**b***c$', '/aXXXbYYYcd'), false);
+  assert.equal(matchRobotsPattern('/a$b', '/a$bc'), true);
+  assert.equal(matchRobotsPattern('/a$$', '/a$'), true);
+  assert.equal(matchRobotsPattern('/a$$', '/a$x'), false);
+  assert.equal(matchRobotsPattern('/*$', '/anything'), true);
+  assert.equal(matchRobotsPattern('*', '/anything'), true);
+  assert.equal(matchRobotsPattern('$', ''), true);
+  assert.equal(matchRobotsPattern('$', '/'), false);
+  assert.equal(matchRobotsPattern('/a*bc*c$', '/abc'), false);
+  assert.equal(matchRobotsPattern('/a*bc*c$', '/abcc'), true);
+
+  // Pathological ReDoS wildcard pattern must complete in linear time (milliseconds, not exponential).
+  const evilPattern = `/${'a*'.repeat(60)}b$`;
+  const evilPath = `/${'a'.repeat(1000)}c`;
+  const t0 = performance.now();
+  assert.equal(matchRobotsPattern(evilPattern, evilPath), false);
+  assert.equal(allow(`User-agent: *\nDisallow: ${evilPattern}\n`, 'googlebot', evilPath), true);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 200, `expected linear-time match, took ${elapsedMs.toFixed(1)} ms`);
+});
+
+test('parseRobotsFile & parseRobots: unified parser caps rule count and overly long patterns', () => {
+  const manyLines = Array.from({ length: 2500 }, (_, i) => `Disallow: /p${i}`).join('\n');
+  const txt = `User-agent: *\n${manyLines}\nDisallow: /${'x'.repeat(3000)}\n`;
+  const file = parseRobotsFile(txt);
+  const summary = parseRobots(txt);
+  assert.equal(file.groups[0].rules.length, 2000);
+  assert.equal(summary.rules, 2000);
+  // Overly long rule passed directly to robotsAllowed is also ignored.
+  const huge = `/${'a'.repeat(3000)}`;
+  assert.equal(robotsAllowed({ agents: ['*'], rules: [{ type: 'disallow', path: huge }] }, huge).allowed, true);
+  // Product token stripping works in unified parseRobots too.
+  assert.equal(parseRobots('User-agent: GPTBot/1.0\nDisallow: /\n').aiBots.GPTBot.status, 'blocked');
+});
+
+test('well-known S5: manifest and robots.sitemaps[0] enforce http(s), same-site, and non-private for public pages', async () => {
+  const runWith = async ({ origin = 'https://www.example.com', manifest, sitemapInRobots }) => {
+    const calls = [];
+    const robots = sitemapInRobots ? `User-agent: *\nSitemap: ${sitemapInRobots}\n` : 'User-agent: *\nAllow: /\n';
+    const fetch = async (url) => {
+      const u = String(url);
+      calls.push(u);
+      if (u.endsWith('/robots.txt')) return new Response(robots, { status: 200, headers: { 'content-type': 'text/plain' } });
+      if (u.endsWith('/manifest.json')) return new Response(JSON.stringify({ name: 'App' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (u.endsWith('/custom-sitemap.xml')) return new Response('<urlset><url><loc>a</loc></url></urlset>', { status: 200, headers: { 'content-type': 'application/xml' } });
+      return new Response('not found', { status: 404, headers: { 'content-type': 'text/html' } });
+    };
+    const reading = { log: { entries: [], _harplus: { target: { finalUrl: `${origin}/`, origin, site: util.siteOf(util.hostOf(origin)) } } } };
+    const ctx = { target: reading.log._harplus.target, results: { meta: { data: { manifest } } }, util, fetch, skip: (m) => { throw new Error(m); } };
+    const out = await wellKnown.run(reading, ctx);
+    return { out, calls };
+  };
+
+  // Blocked on public page: cross-site, private hosts, and non-http(s) schemes.
+  for (const bad of ['https://evil.test/manifest.json', 'http://169.254.169.254/latest/meta-data/', 'http://localhost:8080/manifest.json', 'file:///etc/passwd', 'javascript:alert(1)']) {
+    const { out, calls } = await runWith({ manifest: bad, sitemapInRobots: bad });
+    assert.ok(!calls.includes(bad), `must not fetch ${bad}`);
+    assert.equal(out.data.manifest, null, `manifest should be null for ${bad}`);
+    assert.equal(out.data.sitemap, null, `sitemap should be null for ${bad}`);
+  }
+
+  // Allowed on public page: same-site manifest and sitemap.
+  const ok = await runWith({ manifest: 'https://cdn.example.com/manifest.json', sitemapInRobots: 'https://static.example.com/custom-sitemap.xml' });
+  assert.ok(ok.calls.includes('https://cdn.example.com/manifest.json'));
+  assert.ok(ok.calls.includes('https://static.example.com/custom-sitemap.xml'));
+  assert.equal(ok.out.data.manifest?.name, 'App');
+  assert.equal(ok.out.data.sitemap?.urls, 1);
+
+  // Allowed on private page: same-origin manifest on localhost.
+  const priv = await runWith({ origin: 'http://localhost:3000', manifest: 'http://localhost:3000/manifest.json' });
+  assert.ok(priv.calls.includes('http://localhost:3000/manifest.json'));
+  assert.equal(priv.out.data.manifest?.name, 'App');
+});
+
+test('well-known #14: streaming capped reading stops and cancels huge sitemap.xml responses early', async () => {
+  let chunksProduced = 0;
+  let cancelled = false;
+  const chunk = new TextEncoder().encode(`<url><loc>https://s.test/p</loc></url>${' '.repeat(99_962)}`); // 100 KB per chunk
+  const fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith('/sitemap.xml')) {
+      const stream = new ReadableStream({
+        pull(controller) {
+          if (chunksProduced >= 100) { controller.close(); return; } // would be 10 MB if read in full
+          chunksProduced++;
+          controller.enqueue(chunksProduced === 1 ? new TextEncoder().encode(`<?xml version="1.0"?><urlset>${' '.repeat(99_971)}`) : chunk);
+        },
+        cancel() { cancelled = true; },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    return new Response('not found', { status: 404, headers: { 'content-type': 'text/html' } });
+  };
+  const reading = { log: { entries: [], _harplus: { target: { finalUrl: 'https://s.test/', origin: 'https://s.test', site: 's.test' } } } };
+  const ctx = { target: reading.log._harplus.target, results: { meta: { data: {} } }, util, fetch, skip: (m) => { throw new Error(m); } };
+  const out = await wellKnown.run(reading, ctx);
+  assert.ok(out.data.sitemap, 'sitemap parsed from capped prefix');
+  assert.equal(out.data.sitemap.truncated, true);
+  assert.equal(cancelled, true, 'stream must be cancelled once 500 KB cap is exceeded');
+  assert.ok(chunksProduced < 15, `expected early stop around 6 chunks, produced ${chunksProduced}`);
 });

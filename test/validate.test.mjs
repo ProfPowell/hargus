@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import htmlValidate from '../extension/plugins/html-validate.js';
 import cssValidate from '../extension/plugins/css-validate.js';
+import { pluginEnabled, runPlugins } from '../extension/core/plugin-host.js';
+import { ensureHarPlus } from '../extension/core/harplus.js';
 import { h } from '../extension/ui/render.js';
 import { CASES, reading, runValidator } from './fixtures/validate-cases.mjs';
 import BASELINE from './fixtures/validate-findings-baseline.json' with { type: 'json' };
@@ -158,4 +160,104 @@ test('css-validate render: capped kinds and a sheet\'s errors past 60 say "first
   assert.match(out, /<h4>Errors by kind<\/h4><span class="panel-sub">first 2 of 90<\/span>/);
   assert.match(out, /<span class="panel-sub">first 60 of 70<\/span>/);
   assert.doesNotMatch(out, /disclosure fold/, 'errors by line are closed already: not folded again');
+});
+
+const readingFor = (url, { htmlText, sheets = [] } = {}) => ensureHarPlus({
+  log: {
+    version: '1.2', creator: { name: 'test' }, pages: [],
+    entries: [
+      {
+        startedDateTime: '2026-10-01T00:00:00.000Z', time: 10, _resourceType: 'document',
+        request: { method: 'GET', url, httpVersion: 'h2', headers: [], queryString: [], cookies: [], headersSize: -1, bodySize: 0 },
+        response: { status: 200, statusText: '', httpVersion: 'h2', headers: [], cookies: [], content: { size: htmlText ? htmlText.length : 0, mimeType: 'text/html', ...(htmlText ? { text: htmlText } : {}) }, redirectURL: '', headersSize: -1, bodySize: -1 },
+        cache: {}, timings: { send: 0, wait: 5, receive: 5 },
+      },
+      ...sheets.map(([sUrl, text]) => ({
+        startedDateTime: '2026-10-01T00:00:00.000Z', time: 10, _resourceType: 'stylesheet',
+        request: { method: 'GET', url: sUrl, httpVersion: 'h2', headers: [], queryString: [], cookies: [], headersSize: -1, bodySize: 0 },
+        response: { status: 200, statusText: '', httpVersion: 'h2', headers: [], cookies: [], content: { size: text.length, mimeType: 'text/css', text }, redirectURL: '', headersSize: -1, bodySize: -1 },
+        cache: {}, timings: { send: 0, wait: 5, receive: 5 },
+      })),
+    ],
+  },
+});
+
+test('validators are disabled by default (opt-in)', () => {
+  assert.equal(htmlValidate.defaultEnabled, false);
+  assert.equal(cssValidate.defaultEnabled, false);
+  assert.equal(pluginEnabled(htmlValidate, {}), false);
+  assert.equal(pluginEnabled(cssValidate, {}), false);
+  assert.equal(pluginEnabled(htmlValidate, { plugins: { 'html-validate': { enabled: true } } }), true);
+  assert.equal(pluginEnabled(cssValidate, { plugins: { 'css-validate': { enabled: true } } }), true);
+});
+
+test('html-validate & css-validate skip private/local targets against remote validators, allow them against local validators', async () => {
+  for (const targetUrl of ['http://localhost:3000/', 'http://127.0.0.1:8080/', 'http://192.168.1.5/', 'https://app.internal/', 'http://[::1]:8080/']) {
+    const calls = [];
+    const fetch = async (u) => { calls.push(String(u)); return new Response('{}', { status: 200 }); };
+    const r = readingFor(targetUrl, { htmlText: '<!doctype html><title>secret</title>', sheets: [[`${targetUrl}app.css`, 'body{color:red}']] });
+    await runPlugins(r, [htmlValidate, cssValidate], { phases: ['enrich'], only: ['html-validate', 'css-validate'], fetch });
+    assert.equal(r.log._harplus.plugins['html-validate'].status, 'skipped', `html-validate should skip ${targetUrl}`);
+    assert.equal(r.log._harplus.plugins['css-validate'].status, 'skipped', `css-validate should skip ${targetUrl}`);
+    assert.deepEqual(calls, [], `must not make any fetch for ${targetUrl}`);
+  }
+
+  // With a self-hosted local validator endpoint, local targets are allowed.
+  const localCalls = [];
+  const localFetch = async (u) => {
+    localCalls.push(String(u));
+    return new Response(JSON.stringify(String(u).includes('/nu/') ? { messages: [] } : { cssvalidation: { errors: [], warnings: [] } }), { status: 200 });
+  };
+  const localR = readingFor('http://localhost:3000/', { htmlText: '<!doctype html><title>ok</title>', sheets: [['http://localhost:3000/a.css', 'a{}']] });
+  const settings = {
+    plugins: {
+      'html-validate': { enabled: true, options: { endpoint: 'http://127.0.0.1:8888/nu/' } },
+      'css-validate': { enabled: true, options: { endpoint: 'http://127.0.0.1:8888/css' } },
+    },
+  };
+  await runPlugins(localR, [htmlValidate, cssValidate], { phases: ['enrich'], only: ['html-validate', 'css-validate'], settings, fetch: localFetch });
+  assert.equal(localR.log._harplus.plugins['html-validate'].status, 'ok');
+  assert.equal(localR.log._harplus.plugins['css-validate'].status, 'ok');
+  assert.equal(localCalls.length, 2);
+});
+
+test('html-validate & css-validate reject non-http(s) and forged private finalUrl before fallback fetch or Jigsaw uri', async () => {
+  for (const badFinal of ['file:///etc/passwd', 'chrome-extension://abc/page.html', 'http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1/secret']) {
+    const calls = [];
+    const fetch = async (u) => { calls.push(String(u)); return new Response('{}', { status: 200 }); };
+    const r = readingFor('https://www.site.test/', {}); // no recorded HTML or CSS
+    r.log._harplus.target.finalUrl = badFinal;
+    await runPlugins(r, [htmlValidate, cssValidate], { phases: ['enrich'], only: ['html-validate', 'css-validate'], fetch });
+    assert.equal(r.log._harplus.plugins['html-validate'].status, 'skipped', `html-validate should reject ${badFinal}`);
+    assert.equal(r.log._harplus.plugins['css-validate'].status, 'skipped', `css-validate should reject ${badFinal}`);
+    assert.deepEqual(calls, [], `must never fetch ${badFinal}`);
+
+    // Even with a local validator endpoint, non-http(s) or forged public->private finalUrl is rejected.
+    const rLocal = readingFor('https://www.site.test/', {});
+    rLocal.log._harplus.target.finalUrl = badFinal;
+    const settings = {
+      plugins: {
+        'html-validate': { enabled: true, options: { endpoint: 'http://127.0.0.1:8888/nu/' } },
+        'css-validate': { enabled: true, options: { endpoint: 'http://127.0.0.1:8888/css' } },
+      },
+    };
+    await runPlugins(rLocal, [htmlValidate, cssValidate], { phases: ['enrich'], only: ['html-validate', 'css-validate'], settings, fetch });
+    assert.equal(rLocal.log._harplus.plugins['html-validate'].status, 'skipped', `local html-validate should reject ${badFinal}`);
+    assert.equal(rLocal.log._harplus.plugins['css-validate'].status, 'skipped', `local css-validate should reject ${badFinal}`);
+    assert.deepEqual(calls, [], `local validator must never fetch ${badFinal}`);
+  }
+});
+
+test('css-validate strips query strings and fragments before passing uri to Jigsaw', async () => {
+  const seen = [];
+  const r = readingFor('https://www.site.test/account?token=supersecret&session=1#top', {});
+  const fetch = async (u) => {
+    seen.push(String(u));
+    return new Response(JSON.stringify({ cssvalidation: { errors: [], warnings: [] } }), { status: 200 });
+  };
+  await runPlugins(r, [cssValidate], { phases: ['enrich'], only: ['css-validate'], fetch });
+  assert.equal(r.log._harplus.plugins['css-validate'].status, 'ok');
+  assert.equal(seen.length, 1);
+  assert.equal(new URL(seen[0]).searchParams.get('uri'), 'https://www.site.test/account');
+  assert.doesNotMatch(seen[0], /supersecret|session=1|#top/);
 });

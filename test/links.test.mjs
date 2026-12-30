@@ -1044,3 +1044,30 @@ test('opaqueredirect: falls back to redirect: follow and enforces private-host p
   assert.equal(privOut.data.ogImage.status, 200);
   assert.equal(privOut.data.ogImage.bytes, 4);
 });
+
+test('isPrivateHost is re-exported directly from core/har-util and covers home.arpa', async () => {
+  const { isPrivateHost: canonical } = await import('../extension/core/har-util.js');
+  assert.equal(isPrivateHost, canonical);
+  assert.equal(isPrivateHost('home.arpa'), true);
+  assert.equal(isPrivateHost('nas.home.arpa'), true);
+});
+
+test('SKIP decodes percent-encoded and double-encoded destructive links without fetching them', async () => {
+  const calls = [];
+  const urls = [
+    'https://s.test/%6cogout',
+    'https://s.test/%256cogout',
+    'https://s.test/account?action=%64elete',
+    'https://s.test/%ZZ/%73ign-out',
+    'https://s.test/safe',
+  ];
+  const out = await plugin.run({}, ctx({
+    calls,
+    internal: urls,
+    routes: { 'https://s.test/safe': { status: 200 } },
+  }));
+  assert.deepEqual(calls, ['HEAD https://s.test/safe']);
+  for (const u of urls.slice(0, 4)) {
+    assert.equal(out.data.checked.find((x) => x.url === u)?.skipped, 'looks like a sign-out or destructive link', u);
+  }
+});

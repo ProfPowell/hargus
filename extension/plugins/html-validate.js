@@ -1,7 +1,7 @@
 // HTML conformance via the Nu Html Checker (validator.w3.org/nu or your own vnu.jar).
 // Uses the recorded response body when available; otherwise re-fetches the page (no cookies).
 
-import { mainEntry } from '../core/har-util.js';
+import { mainEntry, hostOf, isPrivateHost } from '../core/har-util.js';
 import { HttpError } from '../core/plugin-host.js';
 
 const decodeBase64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)));
@@ -26,17 +26,30 @@ function errorPlaces(errors) {
 }
 
 async function run(reading, ctx) {
+  const endpoint = String(ctx.options.endpoint || 'https://validator.w3.org/nu/').replace(/\/?$/, '/');
+  const localEndpoint = isPrivateHost(hostOf(endpoint));
   const main = mainEntry(reading);
+  const targetUrl = ctx.target?.finalUrl || ctx.target?.url || main?.request?.url || '';
+  const targetHosts = [ctx.target?.host, hostOf(ctx.target?.finalUrl), hostOf(ctx.target?.url), hostOf(main?.request?.url)].filter(Boolean);
+  if (!localEndpoint && (targetHosts.some((h) => isPrivateHost(h)) || (targetUrl && !/^https?:\/\//i.test(targetUrl)))) {
+    ctx.skip('private or local page — configure a local validator endpoint to validate it');
+  }
   const content = main?.response?.content;
   let html = content?.text ? (content.encoding === 'base64' ? decodeBase64(content.text) : content.text) : '';
   let source = 'recorded response';
   if (!html) {
-    const r = await ctx.fetch(ctx.target.finalUrl);
-    if (!r.ok) throw new HttpError(r.status, ctx.target.finalUrl);
+    let u;
+    try { u = new URL(ctx.target?.finalUrl || ''); } catch { u = null; }
+    if (!u || !/^https?:$/i.test(u.protocol)) ctx.skip('no recorded HTML and target URL is not http(s)');
+    const publicOrigin = ctx.target?.url && !isPrivateHost(hostOf(ctx.target.url));
+    if (isPrivateHost(u.hostname) && (!localEndpoint || publicOrigin)) {
+      ctx.skip('private or local page — configure a local validator endpoint to validate it');
+    }
+    const r = await ctx.fetch(u.href);
+    if (!r.ok) throw new HttpError(r.status, u.href);
     html = await r.text();
     source = 're-fetched without cookies';
   }
-  const endpoint = String(ctx.options.endpoint || 'https://validator.w3.org/nu/').replace(/\/?$/, '/');
   const r = await ctx.fetch(`${endpoint}?out=json`, {
     method: 'POST', headers: { 'content-type': 'text/html; charset=utf-8' }, body: html,
   });
@@ -105,6 +118,7 @@ export default {
   name: 'HTML validation',
   version: '0.1.0',
   phase: 'enrich',
+  defaultEnabled: false,
   description: 'Validates the document HTML with the Nu Html Checker.',
   disclosure: 'Uploads the page HTML to the validator endpoint (validator.w3.org by default — use a self-hosted vnu.jar for private pages).',
   tags: ['quality'],

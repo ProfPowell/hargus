@@ -506,3 +506,64 @@ test('missingTags: fills known values, escapes, lists everything for a bare page
   assert.deepEqual(full.tags, []);
   assert.equal(full.snippet, '');
 });
+
+test('reputation skips private IPs for AbuseIPDB/GreyNoise and private hosts for VirusTotal', async () => {
+  // Both private: 0 fetches, skipped cleanly even when all keys are configured.
+  const privCalls = [];
+  const privReading = createReading({
+    entries: [{ request: { url: 'http://app.internal/', method: 'GET', headers: [] }, _resourceType: 'document', serverIPAddress: '10.0.0.5', response: { status: 200, headers: [], content: { mimeType: 'text/html', size: 10 }, bodySize: 10, headersSize: 0 } }],
+    target: makeTarget('http://app.internal/', 'Internal', 'http://app.internal/'),
+  });
+  await runPlugins(privReading, getPlugins(), {
+    phases: ['enrich'],
+    only: ['reputation'],
+    settings: { keys: { abuseipdb: 'k1', virustotal: 'k2', greynoise: 'k3' } },
+    fetch: mockFetch([], privCalls),
+  });
+  assert.equal(privReading.log._harplus.plugins.reputation.status, 'skipped');
+  assert.deepEqual(privCalls, []);
+
+  // Private IPv4-mapped IPv6 + public domain: VirusTotal runs, AbuseIPDB and GreyNoise are skipped.
+  const partialCalls = [];
+  const partialReading = createReading({
+    entries: [{ request: { url: 'https://www.example.com/', method: 'GET', headers: [] }, _resourceType: 'document', serverIPAddress: '::ffff:10.0.0.1', response: { status: 200, headers: [], content: { mimeType: 'text/html', size: 10 }, bodySize: 10, headersSize: 0 } }],
+    target: makeTarget('https://www.example.com/', 'Example', 'https://www.example.com/'),
+  });
+  await runPlugins(partialReading, getPlugins(), {
+    phases: ['enrich'],
+    only: ['reputation'],
+    settings: { keys: { abuseipdb: 'k1', virustotal: 'k2', greynoise: 'k3' } },
+    fetch: mockFetch([[/virustotal\.com\/api\/v3\/domains\/example\.com/, json({ data: { attributes: { last_analysis_stats: { malicious: 0, suspicious: 0, harmless: 70 }, reputation: 5, categories: {} } } })]], partialCalls),
+  });
+  assert.equal(partialReading.log._harplus.plugins.reputation.status, 'ok');
+  assert.deepEqual(partialCalls, ['https://www.virustotal.com/api/v3/domains/example.com']);
+});
+
+test('observatory skips private hosts before calling Mozilla Observatory', async () => {
+  for (const host of ['nas.local', 'app.internal', 'sub.localhost', 'box.home.arpa']) {
+    const calls = [];
+    const r = createReading({ entries: [], target: makeTarget(`https://${host}/`, host, `https://${host}/`) });
+    await runPlugins(r, getPlugins(), { phases: ['enrich'], only: ['observatory'], fetch: mockFetch([], calls) });
+    assert.equal(r.log._harplus.plugins.observatory.status, 'skipped', host);
+    assert.deepEqual(calls, [], host);
+  }
+});
+
+test('exposure skips private IPv6/IPv4-mapped IPs and encodes public IPv6 in Shodan URLs', async () => {
+  const calls = [];
+  const r = createReading({
+    entries: [
+      { request: { url: 'https://www.example.com/', method: 'GET', headers: [] }, _resourceType: 'document', serverIPAddress: '2606:4700::6810:101', response: { status: 200, headers: [], content: { mimeType: 'text/html', size: 10 }, bodySize: 10, headersSize: 0 } },
+      { request: { url: 'https://www.example.com/a.js', method: 'GET', headers: [] }, _resourceType: 'script', serverIPAddress: '::ffff:10.0.0.1', response: { status: 200, headers: [], content: { size: 10 }, bodySize: 10, headersSize: 0 } },
+      { request: { url: 'https://www.example.com/b.js', method: 'GET', headers: [] }, _resourceType: 'script', serverIPAddress: 'fc00::1', response: { status: 200, headers: [], content: { size: 10 }, bodySize: 10, headersSize: 0 } },
+    ],
+    target: makeTarget('https://www.example.com/', 'Example', 'https://www.example.com/'),
+  });
+  await runPlugins(r, getPlugins(), {
+    phases: ['enrich'],
+    only: ['exposure'],
+    fetch: mockFetch([[/internetdb\.shodan\.io\/2606%3A4700%3A%3A6810%3A101$/, json({ ip: '2606:4700::6810:101', ports: [443], vulns: [], tags: [], hostnames: [], cpes: [] })]], calls),
+  });
+  assert.equal(r.log._harplus.plugins.exposure.status, 'ok', r.log._harplus.plugins.exposure.error);
+  assert.deepEqual(calls, ['https://internetdb.shodan.io/2606%3A4700%3A%3A6810%3A101']);
+});

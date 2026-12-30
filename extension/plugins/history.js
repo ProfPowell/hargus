@@ -1,6 +1,8 @@
 // History and popularity: Internet Archive Wayback Machine captures (first/last seen, how often the
 // page changes) and the Tranco top-sites rank (a research-grade popularity list).
 
+import { isPrivateHost } from '../core/har-util.js';
+
 async function wayback(ctx, url) {
   const cdx = `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(url)}&output=json&fl=timestamp,statuscode,digest&collapse=timestamp:8`;
   const rows = await ctx.fetchJSON(cdx);
@@ -39,7 +41,9 @@ async function tranco(ctx, name) {
 
 async function run(reading, ctx) {
   const { host, domain } = ctx.target;
-  if (!host || ctx.util.isIP(host) || !host.includes('.')) ctx.skip('needs a public hostname');
+  if (!host || ctx.util.isIP(host) || !host.includes('.') || isPrivateHost(host) || (domain && isPrivateHost(domain))) {
+    ctx.skip('needs a public hostname');
+  }
   const [wb, rank] = await Promise.allSettled([
     wayback(ctx, host),
     ctx.options.tranco ? tranco(ctx, domain || host) : Promise.resolve(null),

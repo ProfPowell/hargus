@@ -232,3 +232,114 @@ test('whois render: age, expiry and registrar first; expired says so; raw WHOIS 
   const raw = await draw(whois, await runCase(whois, WHOIS['port 43 fallback']));
   assert.match(raw, /<details class="disclosure"><summary>Raw WHOIS<\/summary>[\s\S]*?<pre class="json">Domain Name: UCSD\.EDU/);
 });
+
+test('whois, dns, history, ct-logs skip private hosts before making any network or DNS calls', async () => {
+  const util = await import('../extension/core/har-util.js');
+  const skip = (m) => { const e = new Error(m); e.name = 'SkipError'; throw e; };
+  for (const host of ['printer.local', 'app.internal', 'sub.localhost', 'nas.home.arpa']) {
+    let called = false;
+    const baseCtx = {
+      target: { host, domain: host, site: host },
+      util,
+      skip,
+      options: { endpoint: 'https://rdap.org', followRegistrar: true, whoisService: 'https://who-dat.as93.net', tranco: true, dkimSelectors: 'google' },
+      fetch: async () => { called = true; throw new Error('unexpected fetch'); },
+      fetchJSON: async () => { called = true; throw new Error('unexpected fetchJSON'); },
+      dns: async () => { called = true; throw new Error('unexpected dns'); },
+    };
+    const empty = { log: { entries: [], _harplus: {} } };
+    for (const [name, mod] of [['whois', whois], ['dns', dns], ['history', history], ['ct-logs', ctLogs]]) {
+      await assert.rejects(() => mod.run(empty, baseCtx), (e) => e.name === 'SkipError', `${name} should skip ${host}`);
+    }
+    assert.equal(called, false, `no outbound request allowed for ${host}`);
+  }
+});
+
+test('whois validates RDAP related.href: allows https public registrar, rejects http and private hosts', async () => {
+  const util = await import('../extension/core/har-util.js');
+  const runWithHref = async (href) => {
+    const calls = [];
+    const ctx = {
+      target: { host: 'www.example.com', domain: 'example.com' },
+      util,
+      options: { endpoint: 'https://rdap.org', followRegistrar: true, whoisService: '' },
+      skip: (m) => { throw new Error(m); },
+      fetchJSON: async (url) => {
+        calls.push(url);
+        if (url.startsWith('https://rdap.org/domain/')) {
+          return {
+            handle: 'X', status: ['client transfer prohibited'],
+            events: [{ eventAction: 'registration', eventDate: '2020-01-01T00:00:00Z' }],
+            links: [{ rel: 'related', href }],
+          };
+        }
+        return { entities: [{ roles: ['registrant'], vcardArray: ['vcard', [['fn', {}, 'text', 'Example Org']]] }] };
+      },
+    };
+    const out = await whois.run({ log: { entries: [], _harplus: {} } }, ctx);
+    return { calls, out };
+  };
+
+  const good = await runWithHref('https://rdap.registrar.test/domain/example.com');
+  assert.deepEqual(good.calls, ['https://rdap.org/domain/example.com', 'https://rdap.registrar.test/domain/example.com']);
+  assert.equal(good.out.data.registrant?.name, 'Example Org');
+
+  for (const bad of ['http://rdap.registrar.test/domain/example.com', 'https://127.0.0.1/domain/example.com', 'https://localhost/domain/example.com', 'https://169.254.169.254/domain/example.com', 'https://rdap.internal/domain/example.com', 'file:///domain/example.com']) {
+    const res = await runWithHref(bad);
+    assert.deepEqual(res.calls, ['https://rdap.org/domain/example.com'], `must reject related href ${bad}`);
+  }
+});
+
+test('dns: DMARC p= policy check is case-insensitive in both findings and glance', async () => {
+  const util = await import('../extension/core/har-util.js');
+  const runDmarc = (record) => dns.run({ log: { entries: [], _harplus: {} } }, {
+    target: { host: 'www.example.com', domain: 'example.com' },
+    util,
+    options: { dkimSelectors: '' },
+    skip: (m) => { throw new Error(m); },
+    dns: async (name, type) => ({
+      status: 'NOERROR',
+      answers: name === '_dmarc.example.com' && type === 'TXT' ? [{ name, type: 'TXT', data: `"${record}"` }] : [],
+    }),
+  });
+
+  const noneUpper = await runDmarc('v=DMARC1; p=NONE');
+  assert.ok(noneUpper.findings.some((f) => f.id === 'dmarc-none'));
+  assert.match(String(dns.glance({ status: 'ok', ...noneUpper }, h)), /data-status="poor"[^>]*><span class="sr-only">\(fail\)<\/span>DMARC enforced/);
+
+  for (const rec of ['v=DMARC1; p=REJECT', 'v=DMARC1; p=Quarantine']) {
+    const out = await runDmarc(rec);
+    assert.ok(!out.findings.some((f) => f.id === 'dmarc-none'), rec);
+    assert.match(String(dns.glance({ status: 'ok', ...out }, h)), /data-status="good"[^>]*><span class="sr-only">\(pass\)<\/span>DMARC enforced/, rec);
+  }
+});
+
+test('ip-intel: skips private IPv6/IPv4-mapped lookups and encodes public IPv6 in outbound URLs', async () => {
+  const util = await import('../extension/core/har-util.js');
+  const fetched = [];
+  const dnsCalls = [];
+  const entries = [
+    { request: { url: 'https://www.example.com/', method: 'GET', headers: [] }, _resourceType: 'document', serverIPAddress: '2606:4700::6810:101', response: { status: 200, headers: [], content: { mimeType: 'text/html', size: 10 }, bodySize: 10, headersSize: 0 } },
+    { request: { url: 'https://www.example.com/a.js', method: 'GET', headers: [] }, _resourceType: 'script', serverIPAddress: 'fc00::1', response: { status: 200, headers: [], content: { size: 10 }, bodySize: 10, headersSize: 0 } },
+    { request: { url: 'https://www.example.com/b.js', method: 'GET', headers: [] }, _resourceType: 'script', serverIPAddress: '::ffff:10.0.0.1', response: { status: 200, headers: [], content: { size: 10 }, bodySize: 10, headersSize: 0 } },
+  ];
+  const out = await ipIntel.run({ log: { entries, _harplus: {} } }, {
+    target: { site: 'example.com', host: 'www.example.com' },
+    util,
+    keys: {},
+    options: { maxIps: 8, rdapIps: 3, geo: 'ipinfo', rdapEndpoint: 'https://rdap.org' },
+    skip: (m) => { throw new Error(m); },
+    dns: async (name) => { dnsCalls.push(name); return { status: 'NOERROR', answers: [] }; },
+    fetchJSON: async (url) => {
+      fetched.push(url);
+      if (url.includes('rdap.org')) return { name: 'CLOUDFLARENET' };
+      return { city: 'San Francisco', country: 'US', org: 'AS13335 Cloudflare, Inc.' };
+    },
+  });
+  assert.ok(fetched.includes('https://rdap.org/ip/2606%3A4700%3A%3A6810%3A101'), fetched.join(' | '));
+  assert.ok(fetched.includes('https://ipinfo.io/2606%3A4700%3A%3A6810%3A101/json'), fetched.join(' | '));
+  assert.equal(fetched.length, 2, 'private IPv6 addresses must never be sent to RDAP or ipinfo');
+  assert.equal(dnsCalls.length, 2, 'DNS lookups only for the single public IPv6');
+  assert.equal(out.data.servers.find((s) => s.ip === 'fc00::1').private, true);
+  assert.equal(out.data.servers.find((s) => s.ip === '::ffff:10.0.0.1').private, true);
+});

@@ -7,6 +7,18 @@ import { HARPLUS_VERSION, stripForSharing } from '../core/harplus.js';
 import { hostOf } from '../core/har-util.js';
 
 const slug = (s = '') => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'remote';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** Require https:// for remote plugin endpoints, except loopback (localhost, 127.0.0.1, [::1]). */
+export function assertRemoteUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl ?? '').trim()); } catch {
+    throw new Error(`Invalid remote plugin URL: ${rawUrl}`);
+  }
+  if (u.protocol === 'https:') return u.href;
+  if (u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return u.href;
+  throw new Error('Remote plugin URLs must use https:// (plain http:// is allowed only for localhost, 127.0.0.1, or [::1]).');
+}
 
 export function remotePlugin(cfg) {
   const id = `remote:${cfg.id || slug(cfg.name || cfg.url)}`;
@@ -25,6 +37,7 @@ export function remotePlugin(cfg) {
     tags: ['remote'],
     timeoutMs: (Number(cfg.timeoutSec) || 120) * 1000,
     async run(reading, ctx) {
+      const url = assertRemoteUrl(cfg.url);
       const hp = reading.log._harplus;
       const body = {
         harplus: HARPLUS_VERSION,
@@ -38,8 +51,12 @@ export function remotePlugin(cfg) {
         body.reading = stripForSharing(reading, { screenshots: 'none', bodies: cfg.send === 'reading' });
       }
       const headers = { 'content-type': 'application/json', accept: 'application/json' };
-      if (cfg.token) headers.authorization = `Bearer ${cfg.token}`;
-      const out = await ctx.fetchJSON(cfg.url, { method: 'POST', headers, body: JSON.stringify(body) });
+      const init = { method: 'POST', headers, body: JSON.stringify(body) };
+      if (cfg.token) {
+        headers.authorization = `Bearer ${cfg.token}`;
+        init.redirect = 'error';
+      }
+      const out = await ctx.fetchJSON(url, init);
       return { data: out.data ?? null, summary: out.summary, findings: out.findings };
     },
   };

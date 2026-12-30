@@ -1,7 +1,7 @@
 // Internet exposure of the site's servers from Shodan InternetDB (free, no key):
 // open ports, known CVEs (version-inferred), tags and hostnames seen on each IP.
 
-import { serverIPs, isPrivateIP } from '../core/har-util.js';
+import { serverIPs, isIP, isPrivateIP } from '../core/har-util.js';
 import { HttpError } from '../core/plugin-host.js';
 
 const SERVICES = {
@@ -17,13 +17,13 @@ const TAG_SEVERITY = {
 
 async function run(reading, ctx) {
   const intel = ctx.results['ip-intel']?.data?.servers || [];
-  let ips = serverIPs(reading).filter((s) => !isPrivateIP(s.ip));
+  let ips = serverIPs(reading).filter((s) => isIP(s.ip) && !isPrivateIP(s.ip));
   if (ctx.options.scope !== 'all') ips = ips.filter((s) => s.main || s.hosts.some((h) => !ctx.util.isThirdParty(h, ctx.target.site)));
   ips = ips.slice(0, Number(ctx.options.maxIps) || 4);
   if (!ips.length) ctx.skip('no public first-party server IPs');
 
   const hosts = await Promise.all(ips.map(async (s) => {
-    const url = `https://internetdb.shodan.io/${s.ip}`;
+    const url = `https://internetdb.shodan.io/${encodeURIComponent(s.ip)}`;
     const r = await ctx.fetch(url);
     if (r.status === 404) return { ip: s.ip, main: s.main, found: false, ports: [], vulns: [], tags: [], hostnames: [], cpes: [] };
     if (!r.ok) throw new HttpError(r.status, url);
@@ -55,7 +55,7 @@ async function run(reading, ctx) {
       findings.push({
         id: 'known-cves', subject, severity: 'high', category: 'security', title: `${h.vulns.length} known CVEs associated with ${h.ip}`,
         detail: 'Inferred from service banners/versions; confirm before acting.', evidence: h.vulns.slice(0, 15).join(', '),
-        ref: `https://www.shodan.io/host/${h.ip}`,
+        ref: `https://www.shodan.io/host/${encodeURIComponent(h.ip)}`,
       });
     }
     const risky = h.ports.filter((p) => HIGH_RISK.has(p));
@@ -90,7 +90,7 @@ function render(r, h) {
   const rows = hosts.map((x) => {
     const vulns = x.vulns || [];
     return {
-      ip: h.link(`https://www.shodan.io/host/${x.ip}`, x.ip),
+      ip: h.link(`https://www.shodan.io/host/${encodeURIComponent(x.ip)}`, x.ip),
       seen: !x.found ? 'not in InternetDB' : x.cdn ? 'CDN edge' : 'yes',
       ports: (x.ports || []).map((p) => (SERVICES[p] ? `${p}/${SERVICES[p]}` : p)).join(', '),
       tags: h.tags(x.tags || [], { fold: false }),

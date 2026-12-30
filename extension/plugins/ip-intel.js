@@ -1,7 +1,7 @@
 // Who serves this site? For each server IP in the recording: reverse DNS, ASN and network name
 // (Team Cymru over DoH), RDAP network owner, optional geolocation, and hosting/CDN classification.
 
-import { serverIPs, isPrivateIP } from '../core/har-util.js';
+import { serverIPs, isIP, isPrivateIP } from '../core/har-util.js';
 import { reverseName, cymruOriginName, txtValue, stripDot } from '../core/doh.js';
 import { ASN_PROVIDERS, classify } from './kb/providers.js';
 
@@ -18,6 +18,7 @@ function rdapOrg(j) {
 
 async function lookup(ctx, ip, { rdap, geo }) {
   const out = { ip };
+  if (!isIP(ip)) return { ...out, errors: ['invalid IP address'] };
   if (isPrivateIP(ip)) return { ...out, private: true };
   const tasks = [
     ctx.dns(reverseName(ip), 'PTR').then(ok).then((r) => {
@@ -35,7 +36,7 @@ async function lookup(ctx, ip, { rdap, geo }) {
   ];
   if (rdap) {
     const base = String(ctx.options.rdapEndpoint || 'https://rdap.org').replace(/\/$/, '');
-    tasks.push(ctx.fetchJSON(`${base}/ip/${ip}`, { headers: { accept: 'application/rdap+json, application/json' } }).then((j) => {
+    tasks.push(ctx.fetchJSON(`${base}/ip/${encodeURIComponent(ip)}`, { headers: { accept: 'application/rdap+json, application/json' } }).then((j) => {
       out.network = {
         name: j.name, handle: j.handle, type: j.type, country: j.country, org: rdapOrg(j),
         range: j.startAddress && j.endAddress ? `${j.startAddress} – ${j.endAddress}` : undefined,
@@ -45,7 +46,7 @@ async function lookup(ctx, ip, { rdap, geo }) {
   }
   if (geo === 'ipinfo') {
     const token = ctx.keys.ipinfo ? `?token=${encodeURIComponent(ctx.keys.ipinfo)}` : '';
-    tasks.push(ctx.fetchJSON(`https://ipinfo.io/${ip}/json${token}`).then((j) => {
+    tasks.push(ctx.fetchJSON(`https://ipinfo.io/${encodeURIComponent(ip)}/json${token}`).then((j) => {
       out.geo = {
         city: j.city, region: j.region, country: j.country, loc: j.loc, org: j.org,
         hostname: j.hostname, anycast: j.anycast || undefined, timezone: j.timezone,
@@ -62,7 +63,7 @@ async function lookup(ctx, ip, { rdap, geo }) {
 }
 
 async function run(reading, ctx) {
-  const ips = serverIPs(reading);
+  const ips = serverIPs(reading).filter((s) => isIP(s.ip));
   if (!ips.length) ctx.skip('no server IP addresses in the recording');
   const list = ips.slice(0, Number(ctx.options.maxIps) || 8);
   const rdapCount = Number(ctx.options.rdapIps) || 0;

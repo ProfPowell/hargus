@@ -2,6 +2,8 @@
 // host served in this reading, with a Green Web Foundation check for green hosting. First visit with an
 // empty cache (readings bypass the cache) and the global average grid — the conservative figure.
 
+import { isPrivateHost } from '../core/har-util.js';
+
 export const SWDM = { dc: { op: 0.055, emb: 0.012 }, net: { op: 0.059, emb: 0.013 }, dev: { op: 0.080, emb: 0.081 } }; // kWh/GB
 export const GRID = 494; // gCO2e/kWh, global average (Ember 2022)
 export const RATINGS = [['A+', 0.040], ['A', 0.079], ['B', 0.145], ['C', 0.209], ['D', 0.278], ['E', 0.359]];
@@ -11,7 +13,6 @@ const PARALLEL = 4;
 
 export const RATING_SEVERITY = { C: 'low', D: 'medium', E: 'medium', F: 'high' }; // A+, A and B raise no finding
 export const rate = (grams) => (RATINGS.find(([, max]) => grams <= max) || ['F'])[0];
-const isPrivateHost = (h) => h === 'localhost' || !h.includes('.') || /\.(local|internal|localhost)$/.test(h);
 const HOSTNAME = /^[a-z0-9.-]+$/i;
 const ratingOf = (r) => (['A+', 'A', 'B'].includes(r) ? 'good' : ['C', 'D'].includes(r) ? 'needs-improvement' : 'poor');
 
@@ -44,7 +45,8 @@ async function run(reading, ctx) {
   if (ctx.options.greenCheck !== false) {
     const base = ctx.options.endpoint || ENDPOINT;
     const isDefault = base === ENDPOINT;
-    const queue = hosts.slice(0, MAX_HOSTS).filter((x) => !isIP(x.host) && !(isDefault && isPrivateHost(x.host)));
+    const isPublicEndpoint = !isPrivateHost(hostOf(base));
+    const queue = hosts.slice(0, MAX_HOSTS).filter((x) => !isIP(x.host) && !(isPublicEndpoint && isPrivateHost(x.host)) && !(isDefault && !x.host.includes('.')));
     const lookupMs = ctx.options.lookupTimeoutMs ?? 4000;
     const deadline = Date.now() + (ctx.options.checkDeadlineMs ?? 10_000);
     const worker = async () => {

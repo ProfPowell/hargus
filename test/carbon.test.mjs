@@ -95,11 +95,12 @@ test('estimate is pure; glance shows per-year figure and host checklist', async 
 test('private hostnames are not sent to the default endpoint', async () => {
   calls.length = 0;
   const out = await plugin.run(reading([entry('https://s.test/', 1000), entry('http://localhost/a', 1000), entry('https://nas.local/b', 1000),
-    entry('https://api.internal/c', 1000), entry('https://dev.localhost/d', 1000), entry('http://intranet/e', 1000)]), ctx({ 's.test': { green: true } }));
+    entry('https://api.internal/c', 1000), entry('https://dev.localhost/d', 1000), entry('http://intranet/e', 1000),
+    entry('https://home.arpa/f', 1000), entry('https://nas.home.arpa/g', 1000), entry('http://[::1]:8080/h', 1000)]), ctx({ 's.test': { green: true } }));
   assert.equal(calls.length, 1);
   assert.ok(calls[0].endsWith('s.test'));
   assert.equal(out.summary[1].value, '1 of 1 host');
-  assert.equal(out.data.hosts.length, 6);
+  assert.equal(out.data.hosts.length, 9);
 });
 
 test('nothing checked reads "not checked"', async () => {

@@ -2,12 +2,15 @@
 // AbuseIPDB (server IP), VirusTotal (domain), GreyNoise (server IP; community API).
 // Skips quietly when no keys are configured.
 
-import { serverIPs, plural } from '../core/har-util.js';
+import { serverIPs, plural, isIP, isPrivateIP, isPrivateHost } from '../core/har-util.js';
 
 async function run(reading, ctx) {
   const { abuseipdb, virustotal, greynoise } = ctx.keys;
-  const ip = ctx.results['ip-intel']?.data?.mainIp || serverIPs(reading)[0]?.ip;
-  const domain = ctx.target.domain;
+  const rawIp = ctx.results?.['ip-intel']?.data?.mainIp || serverIPs(reading)[0]?.ip;
+  const ip = rawIp && isIP(rawIp) && !isPrivateIP(rawIp) ? rawIp : null;
+  const rawDomain = ctx.target?.domain;
+  const domain = rawDomain && !isIP(rawDomain) && rawDomain.includes('.') && !isPrivateHost(rawDomain) && !(ctx.target?.host && isPrivateHost(ctx.target.host))
+    ? rawDomain : null;
   const providers = {};
   const tasks = [];
 
@@ -43,7 +46,10 @@ async function run(reading, ctx) {
       else providers.greynoise = { ip, noise: j.noise, riot: j.riot, classification: j.classification, name: j.name, lastSeen: j.last_seen, link: j.link };
     }));
   }
-  if (!tasks.length) ctx.skip('no reputation API keys configured (Options → API keys)');
+  if (!tasks.length) {
+    const anyConfigured = Boolean(abuseipdb || virustotal || greynoise || ctx.options.greynoiseKeyless);
+    ctx.skip(anyConfigured ? 'no public server IP or domain to check' : 'no reputation API keys configured (Options → API keys)');
+  }
 
   const errors = [];
   await Promise.all(tasks.map((t) => t.catch((e) => errors.push(String(e.message || e)))));

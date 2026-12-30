@@ -2,14 +2,17 @@
 // is logged, so CT reveals hostnames a company has issued certificates for — staging, VPN, mail,
 // regional sites, acquisitions. crt.sh is a free community service and can be slow: off by default.
 
+import { isPrivateHost } from '../core/har-util.js';
 import { HttpError } from '../core/plugin-host.js';
 
 const HOSTNAME = /^[a-z0-9.-]+$/i;
 const NOTABLE = /^(dev|stage|staging|stg|test|qa|uat|beta|preview|sandbox|demo|admin|internal|intranet|vpn|remote|sso|auth|login|jenkins|gitlab|git|jira|confluence|grafana|kibana|old|legacy|backup)[\d-]*\./;
 
 async function run(reading, ctx) {
-  const domain = ctx.target.domain;
-  if (!domain || ctx.util.isIP(domain) || !domain.includes('.')) ctx.skip('no registrable domain');
+  const { host, domain } = ctx.target;
+  if (!domain || ctx.util.isIP(domain) || !domain.includes('.') || isPrivateHost(domain) || (host && isPrivateHost(host))) {
+    ctx.skip('no public registrable domain');
+  }
   const url = `https://crt.sh/?q=${encodeURIComponent(`%.${domain}`)}&output=json${ctx.options.includeExpired ? '' : '&exclude=expired'}`;
   const r = await ctx.fetch(url, { headers: { accept: 'application/json' } });
   if (!r.ok) throw new HttpError(r.status, url);

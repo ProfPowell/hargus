@@ -3,7 +3,7 @@
 // validator to fetch the page itself (public pages only). The validator lags the newest CSS
 // (some nesting, @scope or anchor positioning syntax may be reported) — read errors with that in mind.
 
-import { resourceType, bodyText, hostOf } from '../core/har-util.js';
+import { resourceType, bodyText, hostOf, isPrivateHost } from '../core/har-util.js';
 import { HttpError } from '../core/plugin-host.js';
 
 /** The validator's JSON template can emit stray commas; tolerate them. */
@@ -57,10 +57,16 @@ function errorPlaces(results) {
 
 async function run(reading, ctx) {
   const endpoint = String(ctx.options.endpoint || 'https://jigsaw.w3.org/css-validator/validator');
+  const localEndpoint = isPrivateHost(hostOf(endpoint));
+  const targetUrl = ctx.target?.finalUrl || ctx.target?.url || '';
+  const targetHosts = [ctx.target?.host, hostOf(ctx.target?.finalUrl), hostOf(ctx.target?.url)].filter(Boolean);
+  if (!localEndpoint && (targetHosts.some((h) => isPrivateHost(h)) || (targetUrl && !/^https?:\/\//i.test(targetUrl)))) {
+    ctx.skip('private or local page — configure a local validator endpoint to validate it');
+  }
   const site = ctx.target.site;
   const max = Number(ctx.options.maxSheets) || 6;
   const sheets = reading.log.entries
-    .filter((e) => resourceType(e) === 'stylesheet' && !ctx.util.isThirdParty(hostOf(e.request.url), site))
+    .filter((e) => resourceType(e) === 'stylesheet' && !ctx.util.isThirdParty(hostOf(e.request.url), site) && (localEndpoint || !isPrivateHost(hostOf(e.request.url))))
     .map((e) => ({ url: e.request.url, text: bodyText(e) }));
   const withText = sheets.filter((s) => s.text && s.text.length < 1_500_000).slice(0, max);
   const results = [];
@@ -73,10 +79,18 @@ async function run(reading, ctx) {
         results.push({ url: s.url, error: String(e.message || e), errors: [], warnings: [] });
       }
     }
-  } else if (/^https?:/.test(ctx.target.finalUrl || '')) {
-    results.push({ url: ctx.target.finalUrl, mode: 'validator fetched the page', ...(await validate(ctx, endpoint, { uri: ctx.target.finalUrl })) });
   } else {
-    ctx.skip('no first-party stylesheets recorded');
+    let u;
+    try { u = new URL(ctx.target?.finalUrl || ''); } catch { u = null; }
+    if (!u || !/^https?:$/i.test(u.protocol)) ctx.skip('no first-party stylesheets recorded');
+    const publicOrigin = ctx.target?.url && !isPrivateHost(hostOf(ctx.target.url));
+    if (isPrivateHost(u.hostname) && (!localEndpoint || publicOrigin)) {
+      ctx.skip('private or local page — configure a local validator endpoint to validate it');
+    }
+    u.search = '';
+    u.hash = '';
+    const cleanUri = u.href;
+    results.push({ url: cleanUri, mode: 'validator fetched the page', ...(await validate(ctx, endpoint, { uri: cleanUri })) });
   }
   if (results.every((x) => x.error)) throw new Error(results[0].error);
 
@@ -138,6 +152,7 @@ export default {
   name: 'CSS validation',
   version: '0.1.1',
   phase: 'enrich',
+  defaultEnabled: false,
   description: 'Validates first-party stylesheets with the W3C CSS Validation Service.',
   disclosure: 'Uploads first-party CSS to jigsaw.w3.org (or your own validator); without recorded CSS, the validator fetches the page URL.',
   tags: ['quality', 'composition'],

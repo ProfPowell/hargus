@@ -61,3 +61,30 @@ test('rule ids: lab findings keep the Lighthouse audit id; poor field metrics ar
   assert.deepEqual(out.findings.map((f) => [f.id, f.subject]), [['field-metric-poor', 'inp'], ['field-metric-poor', 'lcp'], ['render-blocking-resources', undefined]]);
   assertRuleIds(out.findings, 'pagespeed');
 });
+
+test('pagespeed skips private/local hosts and strips query string and hash before calling Google', async () => {
+  for (const badUrl of ['http://localhost:3000/', 'http://127.0.0.1/', 'http://[::1]:8080/', 'https://nas.local/', 'https://app.internal/', 'http://box.home.arpa/', 'file:///etc/passwd']) {
+    let fetched = false;
+    await assert.rejects(() => plugin.run({ log: { entries: [], _harplus: {} } }, {
+      keys: { pagespeed: 'k' },
+      options: { strategy: 'mobile' },
+      target: { finalUrl: badUrl, host: (() => { try { return new URL(badUrl).hostname; } catch { return ''; } })() },
+      util: { isIP: () => false },
+      fetch: async () => { fetched = true; return new Response('{}', { status: 200 }); },
+      skip: (m) => { const e = new Error(m); e.name = 'SkipError'; throw e; },
+    }), /PageSpeed needs a public URL/);
+    assert.equal(fetched, false, `must not fetch for ${badUrl}`);
+  }
+
+  let requested;
+  await plugin.run({ log: { entries: [], _harplus: {} } }, {
+    keys: { pagespeed: 'k' },
+    options: { strategy: 'desktop' },
+    target: { finalUrl: 'https://s.test/account?token=secret123&id=42#section', host: 's.test' },
+    util: { isIP: () => false },
+    fetch: async (u) => { requested = String(u); return new Response(JSON.stringify({}), { status: 200 }); },
+    skip: (m) => { throw new Error(m); },
+  });
+  assert.equal(new URL(requested).searchParams.get('url'), 'https://s.test/account');
+  assert.doesNotMatch(requested, /secret123|id=42|#section/);
+});

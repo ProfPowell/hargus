@@ -3,7 +3,7 @@
 // the extension uses an HTTP WHOIS service (who-dat, open source, self-hostable); the Node CLI
 // queries port 43 directly.
 
-import { daysBetween } from '../core/har-util.js';
+import { daysBetween, isPrivateHost } from '../core/har-util.js';
 
 const REDACTED = /redact|privacy|withheld|not disclosed|data protected|gdpr|contact privacy|proxy/i;
 const clean = (v) => (v && !REDACTED.test(String(v)) ? String(v).trim() : undefined);
@@ -50,15 +50,22 @@ async function fromRdap(ctx, domain) {
   const accept = { headers: { accept: 'application/rdap+json, application/json' } };
   let registry;
   try {
-    registry = await ctx.fetchJSON(`${base}/domain/${domain}`, accept);
+    registry = await ctx.fetchJSON(`${base}/domain/${encodeURIComponent(domain)}`, accept);
   } catch (e) {
     if (e.status === 404 || e.status === 501) return null; // registry has no RDAP service
     throw e;
   }
   let registrar = null;
   const related = (registry.links || []).find((l) => l.rel === 'related' && /\/domain\//i.test(l.href || ''));
+  let relatedHref = null;
   if (ctx.options.followRegistrar && related?.href) {
-    try { registrar = await ctx.fetchJSON(related.href, accept); } catch { /* best-effort */ }
+    try {
+      const u = new URL(related.href);
+      if (u.protocol === 'https:' && !isPrivateHost(u.hostname)) relatedHref = u.href;
+    } catch { /* ignore invalid related href */ }
+  }
+  if (relatedHref) {
+    try { registrar = await ctx.fetchJSON(relatedHref, accept); } catch { /* best-effort */ }
   }
   const registrarEntity = findRole(registry, 'registrar') || findRole(registrar, 'registrar');
   const reg = vcard(registrarEntity);
@@ -78,7 +85,7 @@ async function fromRdap(ctx, domain) {
     },
     abuse: vcard(findRole(registrarEntity, 'abuse') || findRole(registrar, 'abuse')),
     registrant: registrantEntity ? vcard(registrantEntity) : null,
-    sources: [`${base}/domain/${domain}`, registrar ? related.href : null].filter(Boolean),
+    sources: [`${base}/domain/${encodeURIComponent(domain)}`, registrar ? relatedHref : null].filter(Boolean),
   };
 }
 
@@ -170,8 +177,10 @@ function age(days) {
 }
 
 async function run(reading, ctx) {
-  const domain = ctx.target.domain;
-  if (!domain || ctx.util.isIP(domain) || !domain.includes('.')) ctx.skip('no registrable domain');
+  const { host, domain } = ctx.target;
+  if (!domain || ctx.util.isIP(domain) || !domain.includes('.') || isPrivateHost(domain) || (host && isPrivateHost(host))) {
+    ctx.skip('no public registrable domain');
+  }
   const tld = domain.split('.').pop();
   // RDAP first; any failure (no service for the TLD, rate limit, outage) falls through to WHOIS.
   const tried = [];

@@ -4,6 +4,7 @@
 
 import { toPluginResult } from './kb/lighthouse.js';
 import { baseView } from '../core/views.js';
+import { isPrivateHost } from '../core/har-util.js';
 
 const FIELD = [
   ['LARGEST_CONTENTFUL_PAINT_MS', 'LCP', (v) => `${(v / 1000).toFixed(1)} s`],
@@ -28,12 +29,17 @@ export function fieldData(exp) {
 async function run(reading, ctx) {
   const key = ctx.keys.pagespeed;
   if (!key) ctx.skip('add a PageSpeed Insights API key in Options → API keys');
-  const target = ctx.target.finalUrl;
-  if (!/^https?:\/\//.test(target || '') || ctx.util.isIP(ctx.target.host)) ctx.skip('PageSpeed needs a public URL');
+  let targetUrl;
+  try { targetUrl = new URL(ctx.target?.finalUrl || ''); } catch { targetUrl = null; }
+  if (!targetUrl || !/^https?:$/i.test(targetUrl.protocol) || ctx.util.isIP(targetUrl.hostname) || isPrivateHost(targetUrl.hostname) || (ctx.target?.host && isPrivateHost(ctx.target.host))) {
+    ctx.skip('PageSpeed needs a public URL');
+  }
+  targetUrl.search = '';
+  targetUrl.hash = '';
   const chosen = ctx.options.strategy;
   const strategy = chosen === 'mobile' || chosen === 'desktop' ? chosen : (baseView(reading) === 'mobile' ? 'mobile' : 'desktop');
   const url = new URL('https://www.googleapis.com/pagespeedonline/v5/runPagespeed');
-  url.searchParams.set('url', target);
+  url.searchParams.set('url', targetUrl.href);
   url.searchParams.set('strategy', strategy);
   for (const c of ['PERFORMANCE', 'ACCESSIBILITY', 'BEST_PRACTICES', 'SEO']) url.searchParams.append('category', c);
   url.searchParams.set('key', key);

@@ -1,8 +1,10 @@
 // Link check: requests every link on the page, on this site and elsewhere (HEAD, then GET if HEAD fails; no cookies;
 // private-network links skipped unless the page is on one), and the page's Open Graph image.
 
-import { siteOf, isIP, isPrivateIP } from '../core/har-util.js';
+import { siteOf, isPrivateHost } from '../core/har-util.js';
 import { groupBroken, groupFinding } from '../core/broken.js';
+
+export { isPrivateHost };
 
 export const SKIP = /log-?out|sign-?out|logoff|delete|remove|unsubscribe/i;
 const CONTENT_LIMIT = 5000; // Content's per-list cap on link targets (MAX_LINK_TARGETS in content.js)
@@ -21,17 +23,17 @@ const cancel = (res) => res?.body?.cancel?.().catch(() => {});
 
 const ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
 
-/** True for a URL hostname on the local machine or a private network: loopback, RFC 1918, 0.0.0.0/8, CGNAT, link-local, ULA, IPv4-mapped IPv6, localhost, .local, .internal. */
-export function isPrivateHost(hostname = '') {
-  const h = String(hostname).toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!h) return false;
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
-  if (h.includes(':')) {
-    const ip = h.split('%')[0];
-    return isPrivateIP(ip) || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith('::ffff:') || /^(0+:){5}ffff:/.test(ip) || /^(0+:){7}0*[01]$/.test(ip);
+function decodeSafe(s) {
+  let cur = String(s || '');
+  for (let i = 0; i < 2; i++) {
+    let next;
+    try { next = decodeURIComponent(cur); } catch {
+      next = cur.replace(/%[0-9a-f]{2}/gi, (m) => { try { return decodeURIComponent(m); } catch { return m; } });
+    }
+    if (next === cur) break;
+    cur = next;
   }
-  if (isIP(h)) return isPrivateIP(h);
-  return false;
+  return cur;
 }
 
 function blockedError(message) {
@@ -200,9 +202,10 @@ async function run(reading, ctx) {
   for (const url of list) {
     let u;
     try { u = new URL(url); } catch { checked.push({ url, skipped: 'not a valid URL' }); continue; }
+    const pathAndQuery = u.pathname + u.search;
     if (!/^https?:$/i.test(u.protocol)) checked.push({ url, skipped: 'not http(s)' });
     else if (!pageIsPrivate && isPrivateHost(u.hostname)) checked.push({ url, skipped: 'private network' });
-    else if (SKIP.test(u.pathname + u.search)) checked.push({ url, skipped: 'looks like a sign-out or destructive link' });
+    else if (SKIP.test(pathAndQuery) || SKIP.test(decodeSafe(pathAndQuery))) checked.push({ url, skipped: 'looks like a sign-out or destructive link' });
     else todo.push(url);
   }
   // budgetMs is an undocumented option used only by tests to shrink the run deadline

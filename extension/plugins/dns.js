@@ -2,7 +2,7 @@
 // authentication (SPF, DMARC, DKIM, MTA-STS, BIMI) and SaaS verification tokens.
 
 import { txtValue, stripDot } from '../core/doh.js';
-import { plural } from '../core/har-util.js';
+import { plural, isPrivateHost } from '../core/har-util.js';
 import {
   NS_PROVIDERS, MX_PROVIDERS, SPF_INCLUDES, TXT_VERIFICATIONS, CNAME_HOSTING, classify, classifyAll,
 } from './kb/providers.js';
@@ -42,7 +42,9 @@ function tagMap(record = '') {
 async function run(reading, ctx) {
   const { host, domain } = ctx.target;
   if (!host || ctx.util.isIP(host)) ctx.skip('target is an IP address');
-  if (!domain.includes('.')) ctx.skip(`"${domain}" is not a public domain`);
+  if (!domain || !domain.includes('.') || isPrivateHost(host) || isPrivateHost(domain)) {
+    ctx.skip(`"${domain || host}" is not a public domain`);
+  }
   const q = (name, type) => ctx.dns(name, type);
   const selectors = String(ctx.options.dkimSelectors || '').split(/[\s,]+/).filter(Boolean);
 
@@ -106,8 +108,9 @@ async function run(reading, ctx) {
   if (spfAll === '?') add('spf-neutral-all', 'low', mail, 'SPF ends in ?all (neutral) — provides no protection');
   if (spfLookups > 10) add('spf-too-many-lookups', 'medium', mail, `SPF needs ${spfLookups}+ DNS lookups (limit is 10)`);
   if (ok('dmarc')) {
+    const dmarcPolicy = String(dmarc?.p || '').toLowerCase();
     if (!dmarc) add('missing-dmarc', 'medium', mail, 'No DMARC policy', `Publish a TXT record at _dmarc.${domain}.`);
-    else if (/none/i.test(dmarc.p)) add('dmarc-none', 'low', mail, 'DMARC policy is p=none (monitoring only)');
+    else if (dmarcPolicy === 'none') add('dmarc-none', 'low', mail, 'DMARC policy is p=none (monitoring only)');
     else if (dmarc.pct && Number(dmarc.pct) < 100) add('dmarc-partial', 'info', mail, `DMARC applies to ${dmarc.pct}% of mail`);
   }
   if (ok('CAA') && !caa.length) add('missing-caa', 'info', 'security', 'No CAA record — any certificate authority may issue for this domain');
@@ -183,7 +186,8 @@ function glance(r, h, { results = {}, target = {} } = {}) {
     server ? { title: server.provider || server.asName || server.ip, sub: [server.asn && `AS${server.asn}`, server.geo?.country || server.country].filter(Boolean).join(' · ') } : null,
     p.mail?.length ? { title: p.mail.join(', '), sub: 'mail' } : null,
   ];
-  const enforced = ['reject', 'quarantine'].includes(d.dmarc?.p);
+  const dmarcPolicy = String(d.dmarc?.p || '').toLowerCase();
+  const enforced = ['reject', 'quarantine'].includes(dmarcPolicy);
   return h.html`<div class="glance-grid">
     <section class="card"><h4>Request path</h4>${h.flow(nodes)}</section>
     <section class="card"><h4>DNS posture</h4>${h.checklist([
