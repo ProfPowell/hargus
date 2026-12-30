@@ -1,4 +1,4 @@
-// Translated views: page functions run in the captured tab's main world through capture.evaluate().
+// Translated views: page functions run in the captured tab through capture.evaluate().
 // Each is serialised on its own (fnSource), so each is self-contained: no shared helpers, no imports.
 // Translation uses Chrome's on-device Translator only; no text leaves the machine.
 // Page state: window.__harplusTranslated ([node, original, translated] per text node; translated is null for text
@@ -17,7 +17,7 @@ export async function translatePage({ source, target, timeoutMs = 60_000, budget
   const start = performance.now();
   const gen = (window.__harplusTranslateGen = (window.__harplusTranslateGen || 0) + 1);
   window.__harplusTranslateCancelled = false;
-  if (typeof Translator === 'undefined') throw new Error('Translator is not defined in this browser');
+  if (typeof Translator === 'undefined' || typeof Translator.create !== 'function') throw new Error('Translator is not defined in this browser');
   const race = (p, ms, message) => {
     let timer;
     const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(message), { name: 'TimeoutError' })), ms); });

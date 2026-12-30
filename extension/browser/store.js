@@ -10,35 +10,76 @@ import { getSettings } from './settings.js';
 
 const DB = 'harplus';
 export const VERSION = 3;
+const INDEX_BATCH = 25;
 let opening;
 
 function db() {
-  opening ||= new Promise((resolve, reject) => {
-    const r = indexedDB.open(DB, VERSION);
-    r.onupgradeneeded = () => {
-      const d = r.result;
-      if (!d.objectStoreNames.contains('readings')) d.createObjectStore('readings', { keyPath: 'id' });
-      if (!d.objectStoreNames.contains('index')) d.createObjectStore('index', { keyPath: 'id' }).createIndex('capturedAt', 'capturedAt');
-      if (!d.objectStoreNames.contains('patches')) d.createObjectStore('patches', { keyPath: 'id' });
-      if (!d.objectStoreNames.contains('sets')) d.createObjectStore('sets', { keyPath: 'id' });
-    };
-    r.onsuccess = () => {
-      const d = r.result;
-      d.onversionchange = () => { d.close(); opening = null; };
-      resolve(d);
-    };
-    r.onerror = () => { opening = null; reject(r.error); };
-    r.onblocked = () => { opening = null; reject(new Error('database upgrade blocked by another open HARgus page — close other HARgus tabs')); };
-  });
+  if (!opening) {
+    const p = new Promise((resolve, reject) => {
+      let settled = false;
+      const clear = () => { if (opening === p) opening = null; };
+      const r = indexedDB.open(DB, VERSION);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        if (!d.objectStoreNames.contains('readings')) d.createObjectStore('readings', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('index')) d.createObjectStore('index', { keyPath: 'id' }).createIndex('capturedAt', 'capturedAt');
+        if (!d.objectStoreNames.contains('patches')) d.createObjectStore('patches', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('sets')) d.createObjectStore('sets', { keyPath: 'id' });
+      };
+      r.onsuccess = () => {
+        const d = r.result;
+        if (settled) { d.close(); return; }
+        settled = true;
+        d.onversionchange = () => { d.close(); clear(); };
+        d.onclose = () => { clear(); };
+        resolve(d);
+      };
+      r.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clear();
+        reject(r.error || new Error('IndexedDB open failed'));
+      };
+      r.onblocked = () => {
+        if (settled) return;
+        settled = true;
+        clear();
+        reject(new Error('database upgrade blocked by another open HARgus page — close other HARgus tabs'));
+      };
+    });
+    opening = p;
+  }
   return opening;
 }
 
-const request = (r) => new Promise((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+const request = (r) => new Promise((resolve, reject) => { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error || new Error('IndexedDB request failed')); });
 const complete = (tx) => new Promise((resolve, reject) => {
   tx.oncomplete = () => resolve();
-  tx.onerror = () => reject(tx.error);
-  tx.onabort = () => reject(tx.error);
+  tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
 });
+
+async function putIndexBatch(d, records) {
+  if (!records.length) return 0;
+  try {
+    const tx = d.transaction('index', 'readwrite');
+    const store = tx.objectStore('index');
+    for (const rec of records) store.put(rec);
+    await complete(tx);
+    return records.length;
+  } catch {
+    let wrote = 0;
+    for (const rec of records) {
+      try {
+        const tx = d.transaction('index', 'readwrite');
+        tx.objectStore('index').put(rec);
+        await complete(tx);
+        wrote++;
+      } catch { /* isolate one broken record so the rest still commit */ }
+    }
+    return wrote;
+  }
+}
 
 export async function saveReading(reading) {
   const profile = profileFromSettings(await getSettings().catch(() => ({})));
@@ -75,16 +116,29 @@ export async function deleteViewsPatch(id) {
 export async function rescoreAll(profile, onProgress = () => {}, shouldStop = () => false) {
   const d = await db();
   const ids = (await request(d.transaction('index').objectStore('index').getAllKeys())) || [];
+  const plugins = getPlugins();
   let n = 0;
+  let batch = [];
+  const flush = async () => {
+    if (!batch.length) return;
+    const items = batch;
+    batch = [];
+    n += await putIndexBatch(d, items);
+    onProgress(n, ids.length);
+  };
   for (const id of ids) {
     if (shouldStop()) return n;
-    const har = await getReading(id);
-    if (!har) continue;
-    const tx = d.transaction('index', 'readwrite');
-    tx.objectStore('index').put(indexRecord(har, getPlugins(), { profile }));
-    await complete(tx);
-    onProgress(++n, ids.length);
+    try {
+      const har = await getReading(id);
+      if (!har) continue;
+      if (shouldStop()) return n;
+      batch.push(indexRecord(har, plugins, { profile }));
+    } catch {
+      continue;
+    }
+    if (batch.length >= INDEX_BATCH) await flush();
   }
+  if (!shouldStop()) await flush();
   return n;
 }
 
@@ -104,17 +158,23 @@ export async function listReadings() {
   if (all.some((r) => !r.profile)) {
     // One-time migration: records saved before scoring profiles carry old-formula scores.
     const profile = profileFromSettings(await getSettings().catch(() => ({})));
+    const plugins = getPlugins();
     const updated = [];
+    const toWrite = [];
     for (const r of all) {
       if (r.profile) { updated.push(r); continue; }
-      const har = await getReading(r.id);
-      if (!har) { updated.push(r); continue; }
-      const rec = indexRecord(har, getPlugins(), { profile });
-      const tx = d.transaction('index', 'readwrite');
-      tx.objectStore('index').put(rec);
-      await complete(tx);
-      updated.push(rec);
+      try {
+        const har = await getReading(r.id);
+        if (!har) { updated.push(r); continue; }
+        const rec = indexRecord(har, plugins, { profile });
+        toWrite.push(rec);
+        updated.push(rec);
+      } catch {
+        updated.push(r);
+      }
+      if (toWrite.length >= INDEX_BATCH) await putIndexBatch(d, toWrite.splice(0, toWrite.length));
     }
+    if (toWrite.length) await putIndexBatch(d, toWrite);
     all = updated;
   }
   return all.sort((a, b) => String(b.capturedAt).localeCompare(String(a.capturedAt)));

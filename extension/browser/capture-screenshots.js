@@ -18,23 +18,30 @@ function toBase64(buffer) {
 async function thumbnail(base64, mimeType) {
   const blob = await (await fetch(`data:${mimeType};base64,${base64}`)).blob();
   const bmp = await createImageBitmap(blob);
-  const w = Math.min(THUMB_WIDTH, bmp.width);
-  const h = Math.round(Math.min(bmp.height, bmp.width * 0.75) * (w / bmp.width));
-  const canvas = new OffscreenCanvas(w, h);
-  canvas.getContext('2d').drawImage(bmp, 0, 0, bmp.width, h * (bmp.width / w), 0, 0, w, h);
-  const out = await canvas.convertToBlob({ type: 'image/webp', quality: 0.7 });
-  return { data: toBase64(await out.arrayBuffer()), width: w, height: h };
+  try {
+    const w = Math.max(1, Math.min(THUMB_WIDTH, bmp.width));
+    const h = Math.max(1, Math.round(Math.min(bmp.height, bmp.width * 0.75) * (w / bmp.width)));
+    const canvas = new OffscreenCanvas(w, h);
+    canvas.getContext('2d').drawImage(bmp, 0, 0, bmp.width, h * (bmp.width / w), 0, 0, w, h);
+    const out = await canvas.convertToBlob({ type: 'image/webp', quality: 0.7 });
+    return { data: toBase64(await out.arrayBuffer()), width: w, height: h };
+  } finally {
+    bmp.close?.();
+  }
 }
 
 /** Decode a base64 screenshot and return imageStats (null if decoding isn't available or fails). */
 export async function decodeStats(data, mimeType) {
+  let bmp;
   try {
     const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-    const bmp = await createImageBitmap(new Blob([bytes], { type: mimeType || 'image/webp' }));
-    const w = Math.min(bmp.width, 640), h = Math.max(1, Math.round((bmp.height * w) / bmp.width));
-    const c = new OffscreenCanvas(w, h); const g = c.getContext('2d'); g.drawImage(bmp, 0, 0, w, h); bmp.close?.();
+    bmp = await createImageBitmap(new Blob([bytes], { type: mimeType || 'image/webp' }));
+    const w = Math.max(1, Math.min(bmp.width, 640)), h = Math.max(1, Math.round((bmp.height * w) / bmp.width));
+    const c = new OffscreenCanvas(w, h); const g = c.getContext('2d'); g.drawImage(bmp, 0, 0, w, h);
     return imageStats(g.getImageData(0, 0, w, h).data, w, h);
-  } catch { return null; }
+  } catch { return null; } finally {
+    bmp?.close?.();
+  }
 }
 
 /** Capture viewport (+ optional thumbnail and full-page) screenshots for a view. */
@@ -43,7 +50,7 @@ export async function shootView(session, view, { thumb = false, fullPage = true 
   const m = await withTimeout(session.send('Page.getLayoutMetrics'), 5000, 'layout metrics');
   const vp = m.cssLayoutViewport || m.layoutViewport;
   const content = m.cssContentSize || m.contentSize;
-  const dpr = (await withTimeout(session.evaluate(() => devicePixelRatio, null, 'main'), 3000, 'dpr').catch(() => 1)) || 1;
+  const dpr = (await withTimeout(session.evaluate(() => devicePixelRatio, null, 'isolated'), 3000, 'dpr').catch(() => 1)) || 1;
 
   if (thumb) session.report('screenshot', 'Capturing screenshots');
   const shot = await withTimeout(session.send('Page.captureScreenshot', {
@@ -71,7 +78,10 @@ export async function shootView(session, view, { thumb = false, fullPage = true 
       }), 30_000, 'full-page screenshot');
       // Reference boxes (up to 8 headings, landmarks or images spread down the page) at shot time: placeMarks looks for
       // them among the collect-time candidates to trust the markers when only the page grew.
-      const refs = await withTimeout(session.send('Runtime.evaluate', { expression: `(${REFBOXES_SRC})()`, returnByValue: true }), 3000, 'reference boxes').then((r) => r.result?.value).catch(() => null);
+      const refs = await withTimeout((async () => {
+        const contextId = await session.isolatedContext();
+        return session.send('Runtime.evaluate', { expression: `(${REFBOXES_SRC})()`, returnByValue: true, contextId });
+      })(), 3000, 'reference boxes').then((r) => r.result?.value).catch(() => null);
       shots.push({
         kind: 'fullpage', view, mimeType: 'image/webp', encoding: 'base64', dpr, scale: Math.round(scale * 1000) / 1000,
         cssWidth: cssW, cssHeight: cssH, docWidth: Math.ceil(content.width), docHeight: Math.ceil(content.height), truncated: content.height > cssH, ...(Array.isArray(refs) && refs.length ? { refs } : {}), data: full.data,

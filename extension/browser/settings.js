@@ -38,11 +38,15 @@ export const DEFAULTS = {
 };
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function merge(base, over) {
   if (!isObj(base) || !isObj(over)) return over === undefined ? structuredClone(base) : over;
   const out = structuredClone(base);
-  for (const [k, v] of Object.entries(over)) out[k] = isObj(v) && isObj(base[k]) ? merge(base[k], v) : v;
+  for (const [k, v] of Object.entries(over)) {
+    if (UNSAFE_KEYS.has(k)) continue;
+    out[k] = isObj(v) ? merge(Object.hasOwn(base, k) && isObj(base[k]) ? base[k] : {}, v) : v;
+  }
   return out;
 }
 
@@ -56,8 +60,15 @@ export async function saveSettings(settings) {
   return settings;
 }
 
-export async function updateSettings(mutate) {
-  const s = await getSettings();
-  mutate(s);
-  return saveSettings(s);
+let updateQueue = Promise.resolve();
+
+export function updateSettings(mutate) {
+  const run = async () => {
+    const s = await getSettings();
+    await mutate(s);
+    return saveSettings(s);
+  };
+  const next = updateQueue.then(run, run);
+  updateQueue = next.catch(() => {});
+  return next;
 }

@@ -8,12 +8,17 @@ const PAGE = '<html><body><main><p>hello</p></main></body></html>';
 // A stand-in for chrome.tabs and chrome.debugger: a log of calls, events to emit, and per-command answers.
 function fakeChrome(answer = {}) {
   const log = [];
-  const on = { event: new Set(), detach: new Set() };
-  const emit = (method, params) => { for (const f of [...on.event]) f({ tabId: 7 }, method, params); };
+  const on = { event: new Set(), detach: new Set(), tabCreated: new Set() };
+  const emit = (method, params, sessionId) => {
+    const src = sessionId ? { tabId: 7, sessionId } : { tabId: 7 };
+    for (const f of [...on.event]) f(src, method, params);
+  };
+  const emitTabCreated = (tab) => { for (const f of [...on.tabCreated]) f(tab); };
   const listener = (set) => ({ addListener: (f) => set.add(f), removeListener: (f) => set.delete(f) });
   // By default a navigation answers 200 and loads on the next turn.
   const defaults = {
     'Page.getFrameTree': () => ({ frameTree: { frame: { id: MAIN } } }),
+    'Page.createIsolatedWorld': () => ({ executionContextId: 42 }),
     'Page.navigate': ({ url }) => {
       setTimeout(() => {
         emit('Network.responseReceived', { type: 'Document', frameId: MAIN, response: { status: 200, url, mimeType: 'text/html' } });
@@ -27,21 +32,23 @@ function fakeChrome(answer = {}) {
     tabs: {
       create: async (opts) => { log.push(['create', opts]); return { id: 7 }; },
       remove: async (id) => { log.push(['remove', id]); },
+      onCreated: listener(on.tabCreated),
     },
     debugger: {
       attach: async () => { log.push(['attach']); },
       detach: async () => { log.push(['detach']); },
       sendCommand: async (target, method, params) => {
-        log.push([method, params]);
+        log.push(target.sessionId ? [method, params, target.sessionId] : [method, params]);
         const f = answer[method] || defaults[method];
-        return f ? f(params, emit) : {};
+        return f ? f(params, emit, target.sessionId) : {};
       },
       onEvent: listener(on.event),
       onDetach: listener(on.detach),
     },
   };
   const sent = (method) => log.filter((l) => l[0] === method).map((l) => l[1]);
-  return { api, log, emit, sent, on };
+  const sentFull = (method) => log.filter((l) => l[0] === method);
+  return { api, log, emit, emitTabCreated, sent, sentFull, on };
 }
 
 const quick = { settleMs: 0, loadMs: 200 };
@@ -50,20 +57,31 @@ const reasonOf = async (p) => { try { await p; return 'resolved'; } catch (e) { 
 test('isSkipped and notAPage', () => {
   assert.equal(isSkipped('https://s.test/account/logout'), true);
   assert.equal(isSkipped('https://s.test/x?action=delete'), true);
+  assert.equal(isSkipped('https://s.test/account/%6cogout'), true, 'percent-encoded path');
+  assert.equal(isSkipped('https://s.test/x?action=%64%65%6c%65%74%65'), true, 'percent-encoded query');
+  assert.equal(isSkipped('https://s.test/account/%6cogout?bad=%ZZ'), true, 'malformed escape in query does not bypass decoded path');
+  assert.equal(isSkipped('https://s.test/x?action=%64elete&bad=%ZZ'), true, 'malformed escape alongside valid percent-encoding');
   assert.equal(isSkipped('https://s.test/articles/one'), false);
   const h = (pairs) => Object.entries(pairs).map(([name, value]) => ({ name, value }));
   assert.equal(notAPage(h({ 'Content-Disposition': 'attachment; filename=a.csv', 'Content-Type': 'text/html' }), false), true);
   assert.equal(notAPage(h({ 'content-type': 'text/csv' }), true), true);
-  assert.equal(notAPage(h({ 'content-type': 'text/csv' }), false), false, 'a frame that renders is left alone');
+  assert.equal(notAPage(h({ 'content-type': 'text/csv' }), false), true, 'downloadable non-HTML subframe is also blocked');
+  assert.equal(notAPage(h({ 'content-type': 'application/octet-stream' }), false), true);
+  assert.equal(notAPage(h({ 'content-type': 'text/plain; name=x.html' }), false), true, 'html in parameter does not fool type check');
   assert.equal(notAPage(h({ 'content-type': 'text/html; charset=utf-8' }), true), false);
+  assert.equal(notAPage(h({ 'content-type': 'text/html; charset=utf-8' }), false), false);
+  assert.equal(notAPage(h({ 'content-type': 'application/xhtml+xml' }), false), false);
 });
 
-test('a page read in the tab: background tab, documents intercepted, status, URL and HTML', async () => {
+test('a page read in the tab: background tab, documents intercepted, status, URL and HTML in isolated world', async () => {
   const c = fakeChrome();
   const r = await openTabReader({ api: c.api, ...quick });
   assert.deepEqual(c.log[0], ['create', { active: false, url: 'about:blank' }]);
   assert.deepEqual(c.sent('Fetch.enable')[0].patterns.map((p) => [p.resourceType, p.requestStage]), [['Document', 'Request'], ['Document', 'Response']]);
+  assert.deepEqual(c.sent('Target.setAutoAttach')[0], { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   assert.deepEqual(await r.fetchPage('https://s.test/a'), { status: 200, url: 'https://s.test/a', html: PAGE });
+  assert.equal(c.sent('Page.createIsolatedWorld').length, 1);
+  assert.equal(c.sent('Runtime.evaluate')[0].contextId, 42, 'outerHTML evaluated in isolated world');
   await r.close();
 });
 
@@ -219,13 +237,65 @@ test('a 200 that carries Location is no redirect: with Content-Disposition attac
   await r.close();
 });
 
-test('offSite: another host, web pages only', () => {
+test('offSite: blocks another host and any non-http(s) scheme except about:blank', () => {
   assert.equal(offSite('https://other.test/x', 'https://s.test/a'), true);
   assert.equal(offSite('https://www.s.test/a', 'https://s.test/a'), true);
   assert.equal(offSite('https://s.test:8443/a', 'https://s.test/a'), true);
   assert.equal(offSite('http://s.test/a', 'https://s.test/a'), false, 'the scheme alone is the same site');
   assert.equal(offSite('about:blank', 'https://s.test/a'), false);
+  assert.equal(offSite('file:///etc/passwd', 'https://s.test/a'), true);
+  assert.equal(offSite('data:text/html,<h1>x</h1>', 'https://s.test/a'), true);
+  assert.equal(offSite('blob:https://s.test/123', 'https://s.test/a'), true);
+  assert.equal(offSite('javascript:alert(1)', 'https://s.test/a'), true);
+  assert.equal(offSite('chrome-extension://abc/x.html', 'https://s.test/a'), true);
+  assert.equal(offSite('not a url', 'https://s.test/a'), true);
   assert.equal(offSite('https://other.test/x', null), false);
+});
+
+test('fetchPage rejects non-http(s) URLs before navigating', async () => {
+  const c = fakeChrome();
+  const r = await openTabReader({ api: c.api, ...quick });
+  for (const bad of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,hi', 'chrome://settings', 'about:blank', 'not a url']) {
+    assert.equal(await reasonOf(r.fetchPage(bad)), 'not an http(s) URL', bad);
+  }
+  assert.equal(c.sent('Page.navigate').length, 0);
+  await r.close();
+});
+
+test('child iframe targets get Fetch interception and popup targets/tabs are closed', async () => {
+  const c = fakeChrome();
+  const r = await openTabReader({ api: c.api, ...quick });
+  c.emit('Target.attachedToTarget', { sessionId: 'S_CHILD', targetInfo: { type: 'iframe', targetId: 'T_IFR' }, waitingForDebugger: true });
+  c.emit('Target.attachedToTarget', { sessionId: 'S_POP', targetInfo: { type: 'page', targetId: 'T_POP' }, waitingForDebugger: true });
+  await new Promise((res) => setTimeout(res, 10));
+  assert.ok(c.sentFull('Fetch.enable').some((x) => x[2] === 'S_CHILD'), 'Fetch.enable sent on child iframe session');
+  assert.ok(c.sentFull('Runtime.runIfWaitingForDebugger').some((x) => x[2] === 'S_CHILD'), 'child iframe resumed');
+  assert.ok(c.sent('Target.closeTarget').some((p) => p.targetId === 'T_POP'), 'popup page target closed');
+
+  // Child iframe request to logout or download is failed on that child session.
+  c.emit('Fetch.requestPaused', { requestId: 'cf1', frameId: 'CF', request: { url: 'https://other.test/logout' } }, 'S_CHILD');
+  c.emit('Fetch.requestPaused', { requestId: 'cf2', frameId: 'CF', request: { url: 'https://other.test/file' }, responseStatusCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }] }, 'S_CHILD');
+  c.emit('Fetch.requestPaused', { requestId: 'cf3', frameId: 'CF', request: { url: 'file:///etc/passwd' } }, 'S_CHILD');
+  assert.deepEqual(c.sentFull('Fetch.failRequest').map((x) => [x[1].requestId, x[2]]), [['cf1', 'S_CHILD'], ['cf2', 'S_CHILD'], ['cf3', 'S_CHILD']]);
+
+  // Spawned opener tab is closed immediately; unrelated tabs are untouched.
+  c.emitTabCreated({ id: 99, openerTabId: 7 });
+  c.emitTabCreated({ id: 100, openerTabId: 5 });
+  assert.deepEqual(c.log.filter((l) => l[0] === 'remove'), [['remove', 99]]);
+
+  await r.close();
+  assert.equal(c.on.tabCreated.size, 0, 'tabs.onCreated listener removed on close');
+});
+
+test('settleMs timer is cleared when close() wins the race', async (t) => {
+  const c = fakeChrome();
+  const r = await openTabReader({ api: c.api, settleMs: 60_000, loadMs: 120_000 });
+  const p = r.fetchPage('https://s.test/a');
+  await new Promise((res) => setTimeout(res, 15)); // past loadEventFired, now inside settleMs wait
+  const t0 = Date.now();
+  await r.close();
+  assert.equal(await reasonOf(p), 'the tab was closed');
+  assert.ok(Date.now() - t0 < 200, 'resolved promptly without waiting for settleMs');
 });
 
 test('a main-frame request to another host is failed before it is sent; a frame to another host is left alone', async () => {

@@ -61,6 +61,7 @@ export class CaptureSession {
     this.frameEmulations = new Map(); // method → params, active on the page and every frame
     this.detached = null;
     this.isolated = null;
+    this.frameIsolated = new Map();
     this.coverage = null;       // log._harplus.coverage: the load summary, or { skipped }
     this.coverageSheets = null; // styleSheetId → CSS.styleSheetAdded header, only while coverage is collected
     this.started = Date.now();
@@ -129,18 +130,18 @@ export class CaptureSession {
       return;
     }
     if (method === 'Target.attachedToTarget') { this.onChild(params, sid); return; }
-    if (method === 'Target.detachedFromTarget') { this.recorder.dropSession(params.sessionId); this.recorder.targets.delete(params.sessionId); this.fetchSessions.delete(params.sessionId); return; }
+    if (method === 'Target.detachedFromTarget') { this.recorder.dropSession(params.sessionId); this.recorder.targets.delete(params.sessionId); this.fetchSessions.delete(params.sessionId); this.frameIsolated.delete(params.sessionId); return; }
     if (method === 'Page.javascriptDialogOpening') {
-      // alert()/confirm()/beforeunload block the page (and our evaluate calls) — dismiss and note it.
+      // alert()/confirm()/prompt()/beforeunload block the page (and our evaluate calls) — cancel them, except beforeunload so reloads proceed.
       this.warnings.push(`dismissed a ${params.type} dialog: ${String(params.message || '').slice(0, 80)}`);
-      this.send('Page.handleJavaScriptDialog', { accept: true }, sid).catch(() => {});
+      this.send('Page.handleJavaScriptDialog', { accept: params.type === 'beforeunload' }, sid).catch(() => {});
       return;
     }
     if (!sid && method === 'Runtime.executionContextCreated') {
       // Default contexts are the page's main worlds; other extensions' content scripts run in isolated ones.
       if (params.context?.auxData?.isDefault === true) this.mainContexts.add(params.context.id);
     }
-    if (!sid && method === 'Runtime.executionContextsCleared') this.mainContexts.clear();
+    if (!sid && method === 'Runtime.executionContextsCleared') { this.mainContexts.clear(); this.isolated = null; }
     if (!sid && !this.viewsRunning && !this.timingRunning && this.fromMainWorld(method, params)) {
       const entry = consoleEntryFrom(method, params);
       if (entry) addConsoleEntry(this.console, entry);
@@ -153,6 +154,7 @@ export class CaptureSession {
     }
     if (!sid && method === 'Page.frameStartedLoading' && params.frameId === this.mainFrameId) {
       this.loaded = false;
+      this.isolated = null;
       // Enabling Runtime/Log/Audits replays the old document's messages; in reload mode only the new load counts.
       if (this.opts.mode === 'reload' && !this.viewsRunning && !this.timingRunning) this.console = { entries: [], dropped: 0 };
     }
@@ -162,7 +164,7 @@ export class CaptureSession {
       this.recorder.loadedAt = this.loadedAt;
       const page = this.recorder.currentPage();
       // Only keep the title if the page hasn't navigated on before the evaluate ran.
-      this.titleJob = withTimeout(this.evaluate(() => ({ t: document.title, u: location.href }), null, 'main'), 3000, 'title')
+      this.titleJob = withTimeout(this.evaluate(() => ({ t: document.title, u: location.href }), null, 'isolated'), 3000, 'title')
         .then(({ t, u }) => { if (page && u === page.url) this.recorder.setPageTitle(t, page.id); }).catch(() => {});
     }
   }
@@ -245,6 +247,7 @@ export class CaptureSession {
   async reloadQuiet({ ignoreCache = false } = {}) {
     this.loaded = false; this.loadedAt = null; this.recorder.loadedAt = null;
     this.isolated = null;
+    this.frameIsolated?.clear();
     await this.send('Page.reload', { ignoreCache });
   }
 
@@ -276,16 +279,16 @@ export class CaptureSession {
       const tree = await this.send('Page.getFrameTree').catch(() => null);
       if (tree) this.mainFrameId = tree.frameTree.frame.id;
       this.isolated = null;
-      info = await withTimeout(this.evaluate(pageInfo, null, 'main'), 5000, 'page info').catch(() => ({}));
+      info = await withTimeout(this.evaluate(pageInfo, null, 'isolated'), 5000, 'page info').catch(() => ({}));
       await this.titleJob;
       this.recorder.setPageTitle(info.title);
       shots = await this.screenshots().catch((e) => { this.warnings.push(`screenshots failed: ${e.message}`); return []; });
-      if (this.opts.mode === 'snapshot') rt = await withTimeout(this.evaluate(resourceTiming, null, 'main'), 5000, 'resource timing').catch(() => null);
+      if (this.opts.mode === 'snapshot') rt = await withTimeout(this.evaluate(resourceTiming, null, 'isolated'), 5000, 'resource timing').catch(() => null);
     } else {
       this.warnings.push(`debugger detached early (${this.detached}); no screenshots or in-page plugins`);
     }
     this.report('bodies', 'Collecting response bodies');
-    await Promise.race([Promise.allSettled(this.bodyJobs), sleep(5000)]);
+    await withTimeout(Promise.allSettled(this.bodyJobs), 5000, 'bodies').catch(() => {});
 
     const built = this.recorder.build({ dropImplicit: this.opts.mode === 'reload' });
     if (rt) {
@@ -369,7 +372,7 @@ export class CaptureSession {
       } catch (e) {
         this.warnings.push(`views failed: ${e.message}`);
         await this.resetA11y().catch(() => {});
-        await withTimeout(this.evaluate(freezeMedia, false, 'main'), 3000, 'unfreeze media').catch(() => {});
+        await withTimeout(this.evaluate(freezeMedia, false, 'isolated'), 3000, 'unfreeze media').catch(() => {});
         patch = { screenshots: [], capture: { viewsSkipped: [{ view: 'all', reason: e.message }] }, warnings: this.warnings.slice(w0) };
       } finally {
         patch ??= { screenshots: [], capture: { viewsSkipped: [{ view: 'all', reason: 'views did not finish' }] }, warnings: [] };
@@ -398,6 +401,7 @@ export async function discard(tabId) {
   const s = sessions.get(tabId);
   if (!s) return;
   sessions.delete(tabId);
+  s.detached ||= 'tab_closed';
   await s.detach();
 }
 export const isRecording = (tabId) => sessions.get(tabId)?.recording === true;

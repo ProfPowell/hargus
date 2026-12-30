@@ -34,15 +34,33 @@ export async function captureViews(session, reading) {
   const views = {};
   const checks = {};
   const skipped = [];
-  const measure = () => withTimeout(session.evaluate(measureView, null, 'main'), 5000, 'measure');
+  const measure = () => withTimeout(session.evaluate(measureView, null, 'isolated'), 5000, 'measure');
   // Collect a view's shots and measurements into locals; the caller commits them on success.
-  const grab = async (id) => ({ id, shots: await session.shoot(id), measured: await measure() });
-  const grabFold = async (id, measured) => ({ id, shots: await session.shoot(id, { fullPage: false }), measured: measured ? await measure() : null });
-  const settled = (cap) => withTimeout(session.evaluate(settleRender, cap, 'main'), cap + 2000, 'settle').catch(() => {});
+  const grab = async (id, live) => {
+    const shots = await session.shoot(id);
+    live?.();
+    const measured = await measure();
+    live?.();
+    return { id, shots, measured };
+  };
+  const grabFold = async (id, measured, live) => {
+    const shots = await session.shoot(id, { fullPage: false });
+    live?.();
+    const m = measured ? await measure() : null;
+    live?.();
+    return { id, shots, measured: m };
+  };
+  const settled = (cap) => withTimeout(session.evaluate(settleRender, cap, 'isolated'), cap + 2000, 'settle').catch(() => {});
   // Is the view's change in effect? Probed just before the shot: a full-page grab can resize the page.
-  const probe = (kind, arg) => withTimeout(session.evaluate(viewProbe, [kind, arg ?? null], 'main'), 3000, 'view check').catch(() => ({ ok: true, detail: 'not measured' }));
+  const probe = (kind, arg, world = 'isolated') => withTimeout(session.evaluate(viewProbe, [kind, arg ?? null], world), 3000, 'view check').catch(() => ({ ok: true, detail: 'not measured' }));
   // grab/grabFold, with the check taken first.
-  const checked = async (check, shoot) => { const c = await check; return { ...(await shoot()), check: c }; };
+  const checked = async (check, shoot, live) => {
+    const c = await check;
+    live?.();
+    const got = await shoot();
+    live?.();
+    return { ...got, check: c };
+  };
   const viewTimings = [];
   const view = async (id, { runMs, restoreMs, run, restore }) => {
     if (want[id] === false || (VISION_VIEWS.includes(id) && want.vision === false)) { skipped.push({ view: id, reason: 'disabled' }); return; }
@@ -79,17 +97,20 @@ export async function captureViews(session, reading) {
   };
 
   await measure().then((m) => { views[base] = m; }).catch((e) => session.warnings.push(`measuring the page failed: ${e.message}`));
-  await withTimeout(session.evaluate(freezeMedia, true, 'main'), 3000, 'freeze media').catch(() => {});
+  await withTimeout(session.evaluate(freezeMedia, true, 'isolated'), 3000, 'freeze media').catch(() => {});
   for (const id of DEVICE_VIEWS) {
     if (id === base) continue;
     await view(id, {
       runMs: 30_000,
       restoreMs: 20_000,
-      run: async () => {
+      run: async (live) => {
         await session.applyDevice(id);
+        live();
         await settled(1500);
+        live();
         await session.settle(4000);
-        return checked(probe('device', VIEW_DEVICES[id].width), () => grab(id));
+        live();
+        return checked(probe('device', VIEW_DEVICES[id].width), () => grab(id, live), live);
       },
       restore: () => session.applyDevice(base),
     });
@@ -97,25 +118,29 @@ export async function captureViews(session, reading) {
   await view('nocss', {
     runMs: 30_000,
     restoreMs: 20_000,
-    run: async () => {
-      await session.evaluate(stripStyles, true, 'main');
+    run: async (live) => {
+      await session.evaluate(stripStyles, true, 'isolated');
+      live();
       await settled(1000);
-      return checked(probe('nocss'), () => grab('nocss'));
+      live();
+      return checked(probe('nocss'), () => grab('nocss', live), live);
     },
-    restore: () => session.evaluate(stripStyles, false, 'main'),
+    restore: () => session.evaluate(stripStyles, false, 'isolated'),
   });
   // Turning the styles off cancelled the frozen CSS animations and the restore started new ones: freeze those too
   // (the restore's transitions, from unstyled to styled values, are finished rather than held at their start).
-  await withTimeout(session.evaluate(freezeMedia, true, 'main'), 3000, 'freeze media').catch(() => {});
+  await withTimeout(session.evaluate(freezeMedia, true, 'isolated'), 3000, 'freeze media').catch(() => {});
   await view('rtl', {
     runMs: 30_000,
     restoreMs: 20_000,
-    run: async () => {
-      await session.evaluate(flipDir, true, 'main');
+    run: async (live) => {
+      await session.evaluate(flipDir, true, 'isolated');
+      live();
       await settled(1000);
-      return checked(probe('rtl'), () => grab('rtl'));
+      live();
+      return checked(probe('rtl'), () => grab('rtl', live), live);
     },
-    restore: () => session.evaluate(flipDir, false, 'main'),
+    restore: () => session.evaluate(flipDir, false, 'isolated'),
   });
   await session.translatedViews(view, { want, skipped, checks, patch, settled, probe, checked, grab });
   // Long text stands in only when a translated view failed (or runs as itself when pseudo is switched off: view() records that).
@@ -123,17 +148,19 @@ export async function captureViews(session, reading) {
     await view('pseudo', {
       runMs: 30_000,
       restoreMs: 20_000,
-      run: async () => {
-        await session.evaluate(pseudoText, true, 'main');
+      run: async (live) => {
+        await session.evaluate(pseudoText, true, 'isolated');
+        live();
         await settled(1000);
-        return checked(probe('pseudo'), () => grab('pseudo'));
+        live();
+        return checked(probe('pseudo'), () => grab('pseudo', live), live);
       },
-      restore: () => session.evaluate(pseudoText, false, 'main'),
+      restore: () => session.evaluate(pseudoText, false, 'isolated'),
     });
   } else skipped.push({ view: 'pseudo', reason: 'not needed' });
   const a11yWanted = [...VISION_VIEWS, ...DISPLAY_VIEWS, 'spacing', 'reflow', 'text200'].some((id) => want[id] !== false);
   if (a11yWanted) {
-    patch.capture.prefs = await withTimeout(session.evaluate(prefsProbe, null, 'main'), 5000, 'prefs probe')
+    patch.capture.prefs = await withTimeout(session.evaluate(prefsProbe, null, 'isolated'), 5000, 'prefs probe')
       .catch((e) => { session.warnings.push(`preferences probe failed: ${e.message}`); return undefined; });
   }
   // A reference shot of the frozen page: the vision checks compare against it, not the (moving) base shot.
@@ -144,19 +171,24 @@ export async function captureViews(session, reading) {
     refStats = ref ? await session.decodeStats(ref.data, 'image/webp') : null;
   }
   // Two committed frames after the filter changes (a 200 ms cap covers hidden tabs where rAF doesn't fire).
-  const frames = () => withTimeout(session.evaluate(() => new Promise((r) => { let n = 0; const t = () => (++n >= 2 ? r(true) : requestAnimationFrame(t)); requestAnimationFrame(t); setTimeout(() => r(true), 200); }), null, 'main'), 2000, 'frames').catch(() => {});
+  const frames = () => withTimeout(session.evaluate(() => new Promise((r) => { let n = 0; const t = () => (++n >= 2 ? r(true) : requestAnimationFrame(t)); requestAnimationFrame(t); setTimeout(() => r(true), 200); }), null, 'isolated'), 2000, 'frames').catch(() => {});
   for (const id of VISION_VIEWS) {
     await view(id, {
       runMs: 30_000,
       restoreMs: 10_000,
-      run: async () => {
+      run: async (live) => {
         await session.emulateFrames('Emulation.setEmulatedVisionDeficiency', { type: VISION_DEFICIENCY[id] });
+        live();
         await settled(500);
+        live();
         await frames();
+        live();
         // Unclipped: through chrome.debugger a clipped capture skips the vision-deficiency filter.
-        const got = await grabFold(id, false);
+        const got = await grabFold(id, false, live);
+        live();
         const shot = got.shots.find((s) => s.kind === 'viewport');
         const stats = shot ? await session.decodeStats(shot.data, shot.mimeType) : null;
+        live();
         return { ...got, check: visionCheck(id, stats, refStats) };
       },
       restore: () => session.emulateFrames('Emulation.setEmulatedVisionDeficiency', null),
@@ -166,10 +198,12 @@ export async function captureViews(session, reading) {
     await view(id, {
       runMs: 30_000,
       restoreMs: 10_000,
-      run: async () => {
+      run: async (live) => {
         await session.emulateFrames('Emulation.setEmulatedMedia', MEDIA_EMULATION[id]);
+        live();
         await settled(1000);
-        return checked(probe('media', MEDIA_QUERY[id]), () => grabFold(id, true));
+        live();
+        return checked(probe('media', MEDIA_QUERY[id]), () => grabFold(id, true, live), live);
       },
       restore: () => session.emulateFrames('Emulation.setEmulatedMedia', null),
     });
@@ -177,38 +211,45 @@ export async function captureViews(session, reading) {
   await view('spacing', {
     runMs: 30_000,
     restoreMs: 10_000,
-    run: async () => {
-      await session.evaluate(textSpacing, SPACING_CSS, 'main');
+    run: async (live) => {
+      await session.evaluate(textSpacing, SPACING_CSS, 'isolated');
+      live();
       await settled(1000);
-      return checked(probe('spacing'), () => grabFold('spacing', true));
+      live();
+      return checked(probe('spacing'), () => grabFold('spacing', true, live), live);
     },
-    restore: () => session.evaluate(textSpacing, null, 'main'),
+    restore: () => session.evaluate(textSpacing, null, 'isolated'),
   });
   await view('reflow', {
     runMs: 30_000,
     restoreMs: 10_000,
-    run: async () => {
+    run: async (live) => {
       await session.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
-      await withTimeout(session.evaluate(settleLayout, 3000, 'main'), 5000, 'settle').catch(() => {});
-      return checked(probe('width', 320), () => grabFold('reflow', true));
+      live();
+      await withTimeout(session.evaluate(settleLayout, 3000, 'isolated'), 5000, 'settle').catch(() => {});
+      live();
+      return checked(probe('width', 320), () => grabFold('reflow', true, live), live);
     },
     restore: () => session.applyDevice(base),
   });
   // The user's real defaults, restored afterwards (the setting is browser-wide state we must not clobber).
   // Without them the view is skipped: restoring guessed sizes would clobber the user's settings.
   const fonts = want.text200 === false || session.detached ? null
-    : await withTimeout(session.evaluate(defaultFontSizes, null, 'main'), 3000, 'font sizes').catch(() => null);
+    : await withTimeout(session.evaluate(defaultFontSizes, null, 'isolated'), 3000, 'font sizes').catch(() => null);
   const usable = !!fonts && [fonts.standard, fonts.fixed].every((v) => Number.isFinite(v) && v > 0);
-  if (usable) session.fontDefaults = { standard: fonts.standard, fixed: fonts.fixed };
+  const clampFont = (v) => Math.min(48, Math.max(8, v));
+  if (usable) session.fontDefaults = { standard: clampFont(fonts.standard), fixed: clampFont(fonts.fixed) };
   if (usable || want.text200 === false || session.detached || session.viewsAborted) {
     await view('text200', {
       runMs: 30_000,
       restoreMs: 10_000,
-      run: async () => {
+      run: async (live) => {
         session.fontsChanged = true;
         await session.send('Page.setFontSizes', { fontSizes: { standard: session.fontDefaults.standard * 2, fixed: session.fontDefaults.fixed * 2 } });
-        await withTimeout(session.evaluate(settleLayout, 3000, 'main'), 5000, 'settle').catch(() => {});
-        return checked(probe('fontSetting', session.fontDefaults.standard * 1.8), () => grabFold('text200', true));
+        live();
+        await withTimeout(session.evaluate(settleLayout, 3000, 'isolated'), 5000, 'settle').catch(() => {});
+        live();
+        return checked(probe('fontSetting', session.fontDefaults.standard * 1.8), () => grabFold('text200', true, live), live);
       },
       restore: async () => {
         await session.send('Page.setFontSizes', { fontSizes: session.fontDefaults });
@@ -229,16 +270,18 @@ export async function captureViews(session, reading) {
       patch.capture.breakpoints = bps;
       const height = base !== 'desktop' && VIEW_DEVICES[base]
         ? VIEW_DEVICES[base].height
-        : await withTimeout(session.evaluate(() => innerHeight, null, 'main'), 3000, 'viewport height').catch(() => 800);
+        : await withTimeout(session.evaluate(() => innerHeight, null, 'isolated'), 3000, 'viewport height').catch(() => 800);
       for (const b of bps) {
         for (const [id, width] of [[`bp${b}-below`, b - 1], [`bp${b}-at`, b]]) {
           await view(id, {
             runMs: 30_000,
             restoreMs: 10_000,
-            run: async () => {
+            run: async (live) => {
               await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+              live();
               await settled(1000);
-              return checked(probe('width', width), () => grabFold(id, true));
+              live();
+              return checked(probe('width', width), () => grabFold(id, true, live), live);
             },
             restore: () => session.applyDevice(base),
           });
@@ -246,7 +289,7 @@ export async function captureViews(session, reading) {
       }
     }
   }
-  await withTimeout(session.evaluate(freezeMedia, false, 'main'), 3000, 'unfreeze media').catch(() => {});
+  await withTimeout(session.evaluate(freezeMedia, false, 'isolated'), 3000, 'unfreeze media').catch(() => {});
   if (want.noimages !== false && session.opts.mode !== 'reload') {
     skipped.push({ view: 'noimages', reason: 'not in reload mode' });
   } else {
@@ -267,7 +310,7 @@ export async function captureViews(session, reading) {
         const hidden = await session.evaluateFrames(hideInlineImages, true).then((n) => n.reduce((a, b) => a + (b || 0), 0)).catch(() => null);
         live();
         if (hidden) { await settled(500); live(); }
-        await withTimeout(session.evaluate(freezeMedia, true, 'main'), 3000, 'freeze media').catch(() => {});
+        await withTimeout(session.evaluate(freezeMedia, true, 'isolated'), 3000, 'freeze media').catch(() => {});
         live();
         const shots = await session.shoot('noimages');
         live();
@@ -298,12 +341,15 @@ export async function captureViews(session, reading) {
     await view('nojs', {
       runMs: 60_000,
       restoreMs: 30_000,
-      run: async () => {
+      run: async (live) => {
         await session.send('Emulation.setScriptExecutionDisabled', { value: true });
+        live();
         await session.reloadQuiet();
+        live();
         await session.settle(15_000);
+        live();
         if (!session.loaded) throw new Error('page did not finish loading without JavaScript');
-        return { ...(await grab('nojs')), check: { ok: true, detail: 'scripts disabled by the browser' } };
+        return { ...(await grab('nojs', live)), check: { ok: true, detail: 'scripts disabled by the browser' } };
       },
       restore: async () => {
         await session.send('Emulation.setScriptExecutionDisabled', { value: false }).catch(() => {});
@@ -312,7 +358,7 @@ export async function captureViews(session, reading) {
       },
     });
   }
-  if (!session.detached) patch.capture.restoreCheck = await withTimeout(session.evaluate(restoreProbe, null, 'main'), 3000, 'restore check').catch(() => undefined);
+  if (!session.detached) patch.capture.restoreCheck = await withTimeout(session.evaluate(restoreProbe, null, 'isolated'), 3000, 'restore check').catch(() => undefined);
   patch.capture.views = views;
   patch.capture.viewChecks = checks;
   patch.capture.viewsMs = Date.now() - t0;
@@ -334,8 +380,14 @@ export async function translatedViews(session, view, { want, skipped, checks, pa
   const started = Date.now();
   const translation = (patch.capture.translation = {});
   let htmlLang = null;
+  let translateWorld = 'isolated';
   if (TRANSLATED_VIEWS.some(({ id }) => want[id] !== false)) {
-    htmlLang = await withTimeout(session.evaluate(() => document.documentElement.getAttribute('lang'), null, 'main'), 3000, 'page language').catch(() => null);
+    const info = await withTimeout(
+      session.evaluate(() => ({ lang: document.documentElement.getAttribute('lang'), hasTranslator: typeof Translator !== 'undefined' && typeof Translator.create === 'function' }), null, 'isolated'),
+      3000, 'page language',
+    ).catch(() => null);
+    htmlLang = info?.lang ?? null;
+    translateWorld = info?.hasTranslator ? 'isolated' : 'main';
   }
   const source = primary(htmlLang) || 'en';
   let bail = null;
@@ -367,24 +419,26 @@ export async function translatedViews(session, view, { want, skipped, checks, pa
       restoreMs: 20_000,
       run: async (live) => {
         // Arabic is right-to-left: the rtl view's direction logic (and its keeper) goes on first.
-        if (rtl) { await session.evaluate(flipDir, true, 'main'); live(); }
+        if (rtl) { await session.evaluate(flipDir, true, 'isolated'); live(); }
         // create() may download the model (about 80 MB, first time only); the report cannot tell, so it says "may".
         session.report('views', `${label} view — may download the translation model (first time only)`);
-        await session.evaluate(translatePage, { source, target: lang, timeoutMs, budgetMs, totalMs }, 'main', { userGesture: true });
+        // Never grant userGesture: true in the main world where page-controlled prototypes could abuse activation.
+        await session.evaluate(translatePage, { source, target: lang, timeoutMs, budgetMs, totalMs }, translateWorld, { userGesture: translateWorld === 'isolated' });
         live();
         session.report('views', `${label} view`);
         await settled(1000);
         live();
-        const got = await checked(probe('translated', lang), () => grab(id));
+        const got = await checked(probe('translated', lang, translateWorld), () => grab(id, live), live);
         live();
-        leftovers = await withTimeout(session.evaluate(leftoverText, null, 'main'), 5000, 'leftovers').catch(() => null);
+        leftovers = await withTimeout(session.evaluate(leftoverText, null, translateWorld), 5000, 'leftovers').catch(() => null);
+        live();
         return got;
       },
       restore: async () => {
         try {
-          await session.evaluate(restoreTranslation, null, 'main');
+          await session.evaluate(restoreTranslation, null, translateWorld);
         } finally {
-          if (rtl) await session.evaluate(flipDir, false, 'main');
+          if (rtl) await session.evaluate(flipDir, false, 'isolated');
         }
       },
     });
@@ -406,7 +460,7 @@ export async function resetA11y(session, base) {
   const quiet = (p) => withTimeout(Promise.resolve(p), 5000, 'reset').catch(() => {});
   await quiet(session.emulateFrames('Emulation.setEmulatedVisionDeficiency', null));
   await quiet(session.emulateFrames('Emulation.setEmulatedMedia', null));
-  await quiet(session.evaluate(textSpacing, null, 'main'));
+  await quiet(session.evaluate(textSpacing, null, 'isolated'));
   await quiet(session.applyDevice(base || session.baseView));
   // Fonts only if the 200% text view changed them and did not put them back: the setting is the user's.
   if (session.fontsChanged && session.fontDefaults) {

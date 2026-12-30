@@ -1,5 +1,5 @@
-// Self-contained page-world helpers for settling, measuring, and verifying views.
-// Each function is serialised with fnSource and run in the captured tab's main world,
+// Self-contained isolated-world helpers for settling, measuring, and verifying views.
+// Each function is serialised with fnSource and run in the captured tab's isolated world,
 // so it must remain self-contained with no external closures or module imports.
 
 /** Wait until the page width stops changing after a resize or font change. Runs in the page (main world). */
@@ -123,10 +123,11 @@ export function measureView() {
   const share = (x) => (letters ? Math.round((x / letters) * 1000) / 1000 : 0);
   const vpath = (el) => {
     const parts = [];
+    const esc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : s);
     for (let n = el; n && n.nodeType === 1 && parts.length < 3; n = n.parentElement) {
       let p = n.localName;
-      if (n.id) { parts.unshift(`${p}#${n.id}`); break; }
-      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).join('.')}`;
+      if (n.id) { parts.unshift(`${p}#${esc(n.id)}`); break; }
+      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).map(esc).join('.')}`;
       parts.unshift(p);
     }
     return parts.join(' > ');
@@ -255,7 +256,7 @@ export function prefsProbe() {
 export function defaultFontSizes() {
   const probe = (family) => {
     const s = document.createElement('span');
-    s.style.cssText = `font: medium ${family}; position: absolute; visibility: hidden`;
+    s.style.cssText = `font: medium ${family} !important; position: absolute !important; visibility: hidden !important`;
     (document.body || document.documentElement).append(s);
     const px = parseFloat(getComputedStyle(s).fontSize);
     s.remove();

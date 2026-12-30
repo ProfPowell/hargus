@@ -10,8 +10,15 @@ import { isSiteSet } from './core/sets.js';
 
 const status = new Map(); // tabId → latest progress
 const starting = new Set(); // tabIds with a capture/record/stop in flight before the session registers
+const badgeTimers = new Map(); // tabId → timeout id clearing the 'done' badge
+const removed = new Set(); // recently closed tabIds — keeps late report()/complete() from re-inserting them
 
 const COLORS = { error: '#c92a2a', done: '#2b8a3e', recording: '#c92a2a' };
+
+function clearBadgeTimer(tabId) {
+  const t = badgeTimers.get(tabId);
+  if (t != null) { clearTimeout(t); badgeTimers.delete(tabId); }
+}
 
 function badge(tabId, text, color = '#1971c2') {
   chrome.action.setBadgeText({ tabId, text }).catch(() => {});
@@ -19,9 +26,13 @@ function badge(tabId, text, color = '#1971c2') {
 }
 
 function report(tabId, stage, detail) {
+  if (removed.has(tabId)) return;
+  const prev = status.get(tabId) || {};
+  if (prev.stage === 'done') return;
+  if (stage === 'views' && prev.paused) return;
+  clearBadgeTimer(tabId);
   const text = typeof detail === 'string' ? detail
     : detail?.text ?? (detail?.name ? `${detail.name} — ${detail.status}${detail.error ? `: ${detail.error}` : ''}` : '');
-  const prev = status.get(tabId) || {};
   const at = Date.now();
   const s = { ...prev, tabId, stage: stage === 'plugin' ? prev.stage || 'analyzing' : stage, text, at, steps: addStep(prev.steps, { stage, text, at }) };
   delete s.paused;
@@ -55,9 +66,15 @@ async function complete(tabId, reading) {
   hp.timing = { ...(hp.timing || {}), coreMs: Date.now() - Date.parse(hp.capture.startedAt) };
   reading.log._harplus.analysis = 'pending';
   const id = await saveReading(reading);
+  if (removed.has(tabId)) return id;
   const s = status.get(tabId) || {};
   const alive = s.progressTabId != null && await chrome.tabs.get(s.progressTabId).then(() => true, () => false);
-  if (!alive) status.set(tabId, { ...s, progressTabId: await openProgressTab(tabId, `id=${id}&tab=${tabId}`) });
+  if (removed.has(tabId)) return id;
+  if (!alive) {
+    const progressTabId = await openProgressTab(tabId, `id=${id}&tab=${tabId}`);
+    if (removed.has(tabId)) return id;
+    status.set(tabId, { ...s, progressTabId });
+  }
   report(tabId, 'analyzing', { readingId: id, text: 'Finishing lookups in the reading tab' });
   return id;
 }
@@ -78,7 +95,8 @@ async function viewsDone(tabId, patch) {
 }
 
 async function fail(tabId, e) {
-  report(tabId, 'error', e.message);
+  if (removed.has(tabId)) return;
+  report(tabId, 'error', e?.message || String(e));
   badge(tabId, '!', '#c92a2a');
 }
 
@@ -88,50 +106,69 @@ function assertIdle(tabId) {
 }
 
 async function begin(tabId, progressTab) {
+  clearBadgeTimer(tabId);
   status.set(tabId, { startedAt: Date.now(), steps: [], badges: [] });
-  const progressTabId = progressTab ?? await openProgressTab(tabId, `capture=${tabId}`);
-  status.set(tabId, { ...status.get(tabId), progressTabId });
-  badge(tabId, '…');
+  try {
+    const progressTabId = progressTab ?? await openProgressTab(tabId, `capture=${tabId}`);
+    if (removed.has(tabId)) return;
+    status.set(tabId, { ...status.get(tabId), progressTabId });
+    badge(tabId, '…');
+  } catch (e) {
+    status.delete(tabId);
+    throw e;
+  }
 }
 
 export async function capture(tabId, overrides = {}) {
   assertIdle(tabId);
   starting.add(tabId);
+  removed.delete(tabId);
+  let startedRecord = false;
   try {
     const settings = await getSettings();
     const { progressTab, ...rest } = overrides;
     const opts = { ...settings.capture, ...rest };
-    if (opts.mode === 'record') return await startRecord(tabId, rest);
+    if (opts.mode === 'record') { startedRecord = true; return await startRecord(tabId, rest); }
     const plugins = getPlugins(settings);
     await begin(tabId, progressTab);
-    try {
-      let id;
-      await takeReading(tabId, opts, {
-        plugins, settings, report: (st, d) => report(tabId, st, d),
-        onCore: async (r) => (id = await complete(tabId, r)),
-        onViews: (patch) => viewsDone(tabId, patch),
-      });
-      return id;
-    } catch (e) {
+    let id;
+    await takeReading(tabId, opts, {
+      plugins, settings, report: (st, d) => report(tabId, st, d),
+      onCore: async (r) => (id = await complete(tabId, r)),
+      onViews: (patch) => viewsDone(tabId, patch),
+    });
+    return id;
+  } catch (e) {
+    if (!startedRecord) {
+      const cur = status.get(tabId);
+      if (!cur || !cur.stage || cur.stage === 'done') status.delete(tabId);
       await fail(tabId, e);
-      throw e;
     }
+    throw e;
   } finally {
     starting.delete(tabId);
   }
 }
 
 async function startRecord(tabId, overrides = {}) {
-  const settings = await getSettings();
-  const opts = { ...settings.capture, ...overrides };
-  status.set(tabId, { startedAt: Date.now(), steps: [], badges: [] });
-  await startRecording(tabId, opts, { report: (st, d) => report(tabId, st, d) });
-  report(tabId, 'recording', 'Recording — browse, then press Stop');
+  try {
+    const settings = await getSettings();
+    const opts = { ...settings.capture, ...overrides };
+    clearBadgeTimer(tabId);
+    status.set(tabId, { startedAt: Date.now(), steps: [], badges: [] });
+    await startRecording(tabId, opts, { report: (st, d) => report(tabId, st, d) });
+    report(tabId, 'recording', 'Recording — browse, then press Stop');
+  } catch (e) {
+    status.delete(tabId);
+    await fail(tabId, e);
+    throw e;
+  }
 }
 
 export async function record(tabId, overrides = {}) {
   assertIdle(tabId);
   starting.add(tabId);
+  removed.delete(tabId);
   try {
     return await startRecord(tabId, overrides);
   } finally {
@@ -147,20 +184,22 @@ export async function stop(tabId) {
     const settings = await getSettings();
     const plugins = getPlugins(settings);
     const prev = status.get(tabId) || {};
-    status.set(tabId, { ...prev, startedAt: Date.now(), progressTabId: await openProgressTab(tabId, `capture=${tabId}`) });
-    badge(tabId, '…');
-    try {
-      let id;
-      await stopRecording(tabId, {
-        plugins, settings, report: (st, d) => report(tabId, st, d),
-        onCore: async (r) => (id = await complete(tabId, r)),
-        onViews: (patch) => viewsDone(tabId, patch),
-      });
-      return id;
-    } catch (e) {
-      await fail(tabId, e);
-      throw e;
+    clearBadgeTimer(tabId);
+    const progressTabId = await openProgressTab(tabId, `capture=${tabId}`);
+    if (!removed.has(tabId)) {
+      status.set(tabId, { ...prev, startedAt: Date.now(), progressTabId });
+      badge(tabId, '…');
     }
+    let id;
+    await stopRecording(tabId, {
+      plugins, settings, report: (st, d) => report(tabId, st, d),
+      onCore: async (r) => (id = await complete(tabId, r)),
+      onViews: (patch) => viewsDone(tabId, patch),
+    });
+    return id;
+  } catch (e) {
+    await fail(tabId, e);
+    throw e;
   } finally {
     starting.delete(tabId);
   }
@@ -175,7 +214,12 @@ const finishedReadings = new Set(); // analysis done during the round, kept so a
 const failedTabs = new Set(); // source tabs whose analysis reported an error during the round
 const analysisWaits = new Map(); // readingId → { tabId, settle(result) }
 const readingTabs = new Map(); // readingId → working tab it was captured in
+const navWaits = new Set(); // cancel(reason) callbacks for in-flight navigate() calls
 const NAVIGATE_MS = 20_000;
+
+function cancelNavigates(reason = 'Round stopped') {
+  for (const cancel of [...navWaits]) cancel(reason);
+}
 
 function analysisDone(readingId, ms) {
   const tabId = readingTabs.get(readingId);
@@ -200,23 +244,34 @@ function analysisReported(m) {
   }
 }
 
-/** Load `url` in the tab; resolves once it has loaded (or after NAVIGATE_MS) — the reload reading takes over. */
+/** Load `url` in the tab; resolves once it has loaded (or after NAVIGATE_MS), and aborts immediately if closed or cancelled. */
 function navigate(tabId, url) {
+  if (round?.cut || round?.stop) return Promise.reject(new Error('Round stopped'));
   return new Promise((resolve, reject) => {
     let loading = false;
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      navWaits.delete(cancel);
+    };
+    const finish = () => { if (settled) return; settled = true; cleanup(); resolve(); };
+    const abort = (e) => { if (settled) return; settled = true; cleanup(); reject(e); };
+    const cancel = (reason) => abort(new Error(reason));
     const timer = setTimeout(finish, NAVIGATE_MS);
-    function finish() { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(onUpdated); resolve(); }
     function onUpdated(id, info) {
       if (id !== tabId) return;
       if (info.status === 'loading') loading = true;
       else if (info.status === 'complete' && loading) finish();
     }
+    function onRemoved(id) {
+      if (id === tabId) abort(new Error('Tab closed'));
+    }
+    navWaits.add(cancel);
     chrome.tabs.onUpdated.addListener(onUpdated);
-    chrome.tabs.update(tabId, { url }).catch((e) => {
-      clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      reject(e);
-    });
+    chrome.tabs.onRemoved.addListener(onRemoved);
+    chrome.tabs.update(tabId, { url }).catch(abort);
   });
 }
 
@@ -247,6 +302,7 @@ function roundDeps(r) {
     },
     analysisDone,
     abandon: async () => {
+      cancelNavigates('Round site abandoned');
       if (r.progressTab != null) await chrome.tabs.remove(r.progressTab).catch(() => {});
       r.progressTab = null;
     },
@@ -264,6 +320,7 @@ async function recordSet(set, r) {
     // The set could not be saved: the stored round stays "running" and reads as incomplete once `round` clears.
   } finally {
     round = null;
+    cancelNavigates('Round ended');
     for (const w of [...analysisWaits.values()]) w.settle('error');
     finishedReadings.clear();
     failedTabs.clear();
@@ -292,6 +349,7 @@ function cutRound() {
   if (!round) return;
   round.stop = true;
   round.cut = true;
+  cancelNavigates('Round stopped');
   for (const w of [...analysisWaits.values()]) w.settle('stopped');
 }
 
@@ -322,13 +380,21 @@ const handlers = {
     return { started: true };
   },
   'harplus:stop-set': (m) => {
-    if (round && (m.setId == null || m.setId === round.setId)) round.stop = true;
+    if (round && (m.setId == null || m.setId === round.setId)) {
+      round.stop = true;
+      cancelNavigates('Round stopped');
+    }
     return { stopping: !!round?.stop };
   },
   'harplus:set-status': () => ({ running: round?.setId ?? null }),
   'harplus:capture': (m) => { assertIdle(m.tabId); capture(m.tabId, m.options).catch(() => {}); return { started: true }; },
   'harplus:record-start': async (m) => { await record(m.tabId, m.options); return { recording: true }; },
-  'harplus:record-stop': (m) => { stop(m.tabId).catch(() => {}); return { stopping: true }; },
+  'harplus:record-stop': (m) => {
+    if (starting.has(m.tabId)) throw new Error('Already capturing this tab');
+    if (!isRecording(m.tabId)) throw new Error('This tab is not being recorded');
+    stop(m.tabId).catch(() => {});
+    return { stopping: true };
+  },
   'harplus:status': (m) => ({ busy: isBusy(m.tabId), recording: isRecording(m.tabId), status: status.get(m.tabId) || null }),
   // Are this reading's views still being taken? A restarted worker has no status, so it answers false.
   // (The views patch is saved before the capture session ends, so "not busy" means the patch is stored or never coming.)
@@ -340,7 +406,10 @@ const handlers = {
     analysisReported(m);
     if (m.stage === 'done') {
       report(m.tabId, 'done', { readingId: m.readingId, text: 'Reading complete' });
-      setTimeout(() => badge(m.tabId, ''), 5000);
+      if (!removed.has(m.tabId)) {
+        clearBadgeTimer(m.tabId);
+        badgeTimers.set(m.tabId, setTimeout(() => { badgeTimers.delete(m.tabId); badge(m.tabId, ''); }, 5000));
+      }
       const settings = await getSettings();
       const pt = sender?.tab?.id ?? status.get(m.tabId)?.progressTabId;
       const inRound = round?.tabs.has(m.tabId); // a list recording never brings reading tabs forward
@@ -356,6 +425,7 @@ const handlers = {
 };
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!sender?.id || sender.id !== chrome.runtime.id) return false;
   const h = handlers[msg?.type];
   if (!h) return false;
   Promise.resolve().then(() => h(msg, sender)).then(reply, (e) => reply({ error: e.message }));
@@ -375,6 +445,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   // Closing the working tab stops the round too, so later sites don't fail on a missing tab.
   if (round?.tabs.has(tabId)) { round.tabs.delete(tabId); cutRound(); }
   if (round?.compareTab === tabId) round.compareTab = null;
+  clearBadgeTimer(tabId);
+  if (removed.size >= 1000) removed.delete(removed.values().next().value);
+  removed.add(tabId);
   status.delete(tabId);
   discard(tabId);
   // The reading tab closed mid-lookups: nobody will report back, so don't leave the badge on LOOK.

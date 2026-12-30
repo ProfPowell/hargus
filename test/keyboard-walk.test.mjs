@@ -273,3 +273,29 @@ test('focus leaving a frame that still reads as the frame is read again, so the 
   assert.deepEqual(hp.capture.keyboard.stops.map((x) => x.uid), [1, 2, 3, 4]);
   assert.equal(hp.capture.keyboard.stops[1].presses, 2);
 });
+
+test('#14: leaving a frame releases prior objectId even when the re-read throws', async () => {
+  const frame = st(2, { sel: 'iframe.ad', tag: 'iframe', frame: true });
+  const { s } = fake([st(1), frame, frame]);
+  const send = s.send;
+  const released = [];
+  let press = 0;
+  let readsOnPress3 = 0;
+  s.send = async (method, params) => {
+    if (method === 'Runtime.releaseObject') { released.push(params.objectId); return {}; }
+    if (method === 'Input.dispatchKeyEvent' && params.type === 'rawKeyDown') press++;
+    if (method === 'Runtime.evaluate' && !params.awaitPromise && press === 3 && params.expression.includes('activeElement')) {
+      readsOnPress3++;
+      if (readsOnPress3 === 1) return { result: { objectId: 'stale-frame-obj' } };
+      throw new Error('re-read boom');
+    }
+    if (method === 'Runtime.callFunctionOn' && params.functionDeclaration.includes('__hargusKb?.ids')) {
+      return { result: { value: params.objectId === 'stale-frame-obj' ? 2 : null } };
+    }
+    return send(method, params);
+  };
+  const hp = { capture: {} };
+  await s.keyboardWalk(hp);
+  assert.equal(hp.capture.keyboard.ended, 'error');
+  assert.ok(released.includes('stale-frame-obj'), `prior objectId was released: ${JSON.stringify(released)}`);
+});

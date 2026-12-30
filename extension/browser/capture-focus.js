@@ -24,10 +24,11 @@ function focusSamples() {
     && !el.closest('[aria-hidden="true"], [hidden]') && !el.matches(':disabled');
   const path = (el) => {
     const parts = [];
+    const esc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : s);
     for (let n = el; n && n.nodeType === 1 && parts.length < 4; n = n.parentElement) {
       let p = n.localName;
-      if (n.id) { parts.unshift(`${p}#${n.id}`); break; }
-      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).join('.')}`;
+      if (n.id) { parts.unshift(`${p}#${esc(n.id)}`); break; }
+      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).map(esc).join('.')}`;
       parts.unshift(p);
     }
     return parts.join(' > ');
@@ -216,17 +217,25 @@ export async function runKeyboardWalk(session, hp, state = {}) {
         // Focus leaving a cross-process frame lands a moment later: still on the frame, look once more (no wait), so
         // the element after the frame is not passed over as one more press inside it.
         const last = list.at(-1);
-        if (objectId && last?.frame) {
-          const uid = await step(session.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return window.__hargusKb?.ids?.get(this) ?? null; }', returnByValue: true }), 'frame check').catch(() => null);
-          if (uid?.result?.value === last.uid) {
-            const again = await read();
-            if (again) { await session.send('Runtime.releaseObject', { objectId }).catch(() => {}); objectId = again; }
-          }
-        }
         let stop;
         if (!objectId) stop = { none: true };
         else {
           try {
+            if (last?.frame) {
+              const uid = await step(session.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return window.__hargusKb?.ids?.get(this) ?? null; }', returnByValue: true }), 'frame check').catch(() => null);
+              if (uid?.result?.value === last.uid) {
+                const prior = objectId;
+                let again = null;
+                try {
+                  again = await read();
+                } finally {
+                  if (again) {
+                    objectId = again;
+                    session.send('Runtime.releaseObject', { objectId: prior }).catch(() => {});
+                  }
+                }
+              }
+            }
             // The skip-link target is read until the first stop outside a consent banner or a frame (core/keyboard.js firstPageStop).
             const first = !list.some((x) => !x.none && !x.inConsent && !x.frame);
             // The browser's own computed name and role, asked for alongside the description (it reads nothing it changes).

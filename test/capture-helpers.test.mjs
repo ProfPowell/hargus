@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { freezeMedia, viewProbe, blockedByImagesOff, settleActive, CaptureSession } from '../extension/browser/capture.js';
+import { freezeMedia, viewProbe, blockedByImagesOff, settleActive, measureView, CaptureSession, discard, takeReading } from '../extension/browser/capture.js';
+import { CHILD_NET_ENABLE, withTimeout, handleChildTarget, evaluateInPage } from '../extension/browser/capture-cdp.js';
+import { shootView, decodeStats } from '../extension/browser/capture-screenshots.js';
+import { runFocusProbe } from '../extension/browser/capture-focus.js';
 
 test('freezeMedia pauses what plays and resumes exactly that', () => {
   const mk = (paused) => ({ paused, isConnected: true, pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } });
@@ -283,4 +286,286 @@ test('settleActive re-reads a null focus up to twice, a frame apart', async () =
   reads = 0; frames = 0;
   assert.equal(await settleActive(async () => (reads++, 'o1'), 2, frame), 'o1');
   assert.equal(frames, 0, 'no wait when focus is there');
+});
+
+test('S10: Page.javascriptDialogOpening cancels alert/confirm/prompt and only accepts beforeunload', () => {
+  const s = new CaptureSession(1, { mode: 'reload' });
+  const sent = [];
+  s.send = async (method, params, sid) => { sent.push([method, params, sid]); return {}; };
+  s.onEvent({ tabId: 1 }, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete?' });
+  s.onEvent({ tabId: 1 }, 'Page.javascriptDialogOpening', { type: 'prompt', message: 'Enter' });
+  s.onEvent({ tabId: 1 }, 'Page.javascriptDialogOpening', { type: 'alert', message: 'Hi' });
+  s.onEvent({ tabId: 1, sessionId: 'S1' }, 'Page.javascriptDialogOpening', { type: 'beforeunload', message: '' });
+  assert.deepEqual(sent, [
+    ['Page.handleJavaScriptDialog', { accept: false }, undefined],
+    ['Page.handleJavaScriptDialog', { accept: false }, undefined],
+    ['Page.handleJavaScriptDialog', { accept: false }, undefined],
+    ['Page.handleJavaScriptDialog', { accept: true }, 'S1'],
+  ]);
+});
+
+test('#1: discard() marks session detached before detach() so waitForIdle aborts immediately', async () => {
+  const prevChrome = globalThis.chrome;
+  const listeners = { event: new Set(), detach: new Set() };
+  let detachCalled = 0;
+  globalThis.chrome = {
+    debugger: {
+      attach: async () => {},
+      detach: async () => { detachCalled++; },
+      sendCommand: async (_t, method) => (method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'F1', url: 'https://x.test/' } } } : {}),
+      onEvent: { addListener: (f) => listeners.event.add(f), removeListener: (f) => listeners.event.delete(f) },
+      onDetach: { addListener: (f) => listeners.detach.add(f), removeListener: (f) => listeners.detach.delete(f) },
+    },
+  };
+  try {
+    const t0 = Date.now();
+    const job = takeReading(42, { mode: 'reload', idleMs: 500, maxWaitSec: 30 }, { report() {}, settings: { capture: { coverage: false } }, plugins: [] });
+    await new Promise((r) => setTimeout(r, 30));
+    await discard(42);
+    await assert.rejects(job, /Debugger detached \(tab_closed\)/);
+    assert.ok(Date.now() - t0 < 2000, 'aborted promptly instead of waiting 30s');
+    assert.equal(detachCalled, 0, 's.detached was set before s.detach() so redundant debugger.detach skipped');
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome; else globalThis.chrome = prevChrome;
+  }
+});
+
+test('#2: withTimeout clears its timer in finally when promise resolves early', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cleared = [];
+  const origClear = globalThis.clearTimeout;
+  globalThis.clearTimeout = (id) => { cleared.push(id); return origClear(id); };
+  try {
+    const val = await withTimeout(Promise.resolve('ok'), 30_000, 'fast');
+    assert.equal(val, 'ok');
+    assert.equal(cleared.length, 1, 'timer was cleared in finally');
+  } finally {
+    globalThis.clearTimeout = origClear;
+  }
+});
+
+test('#14: handleChildTarget uses smaller CHILD_NET_ENABLE caps and skips networkOverrides during viewsRunning', async () => {
+  const s = new CaptureSession(1, { mode: 'reload', throttle: 'slow-4g', bypassCache: true });
+  const calls = [];
+  s.send = async (method, params, sid) => { calls.push([method, params, sid]); return {}; };
+  let overrideCalls = 0;
+  s.networkOverrides = async () => { overrideCalls++; };
+
+  await handleChildTarget(s, { sessionId: 'C1', targetInfo: { type: 'iframe' }, waitingForDebugger: true }, undefined);
+  assert.deepEqual(calls.find((c) => c[0] === 'Network.enable'), ['Network.enable', CHILD_NET_ENABLE, 'C1']);
+  assert.equal(CHILD_NET_ENABLE.maxTotalBufferSize, 20_000_000);
+  assert.equal(CHILD_NET_ENABLE.maxResourceBufferSize, 5_000_000);
+  assert.equal(overrideCalls, 1, 'networkOverrides applied before viewsRunning');
+
+  s.viewsRunning = true;
+  await handleChildTarget(s, { sessionId: 'C2', targetInfo: { type: 'worker' }, waitingForDebugger: true }, undefined);
+  assert.equal(overrideCalls, 1, 'networkOverrides skipped while viewsRunning is true');
+});
+
+test('S14: evaluateInPage never passes userGesture: true to main-world Runtime.evaluate', async () => {
+  const s = new CaptureSession(1, { mode: 'snapshot' });
+  const sent = [];
+  s.isolatedContext = async () => 99;
+  s.send = async (method, params) => { sent.push([method, params]); return { result: { value: 1 } }; };
+
+  await evaluateInPage(s, () => 1, null, 'main', { userGesture: true });
+  assert.equal(sent[0][1].userGesture, undefined, 'userGesture stripped in main world');
+  assert.equal(sent[0][1].contextId, undefined);
+
+  await evaluateInPage(s, () => 1, null, 'isolated', { userGesture: true });
+  assert.equal(sent[1][1].userGesture, true, 'userGesture allowed in isolated world');
+  assert.equal(sent[1][1].contextId, 99);
+});
+
+test('S3 & S14: captureViews runs DOM helpers in isolated world, clamps defaultFontSizes to [8, 48], and threads live() across timed-out runners', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const views = new Proxy({}, { get: (_, k) => k === 'text200' || k === 'nocss' });
+  const s = new CaptureSession(1, { mode: 'snapshot', views });
+  const evalWorlds = [];
+  const fontCalls = [];
+  let nocssRestoring = false;
+  let releaseSettle = null;
+  const late = [];
+  s.send = async (method, params) => {
+    if (method === 'Page.setFontSizes') fontCalls.push(params.fontSizes);
+    return {};
+  };
+  s.shoot = async (id) => { if (id === 'nocss' && nocssRestoring) late.push('shoot'); return []; };
+  s.evaluate = async (fn, args, world) => {
+    evalWorlds.push([fn.name || 'anon', world]);
+    if (fn.name === 'defaultFontSizes') return { standard: 200, fixed: 2 };
+    if (fn.name === 'stripStyles' && args === false) { nocssRestoring = true; releaseSettle?.(); return true; }
+    if (fn.name === 'settleRender' && !nocssRestoring) return new Promise((r) => { releaseSettle = r; });
+    if (fn.name === 'viewProbe' && args?.[0] === 'nocss' && nocssRestoring) late.push('probe');
+    if (fn.name === 'measureView') return { text: 1 };
+    return { ok: true, detail: 'ok' };
+  };
+  let patch = null;
+  const job = s.captureViews({ log: { _harplus: {} } }).then((p) => { patch = p; });
+  for (let i = 0; i < 400 && !patch; i++) {
+    await new Promise((r) => setImmediate(r));
+    t.mock.timers.tick(1000);
+  }
+  await job;
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(evalWorlds.every(([, w]) => w === 'isolated'), `all DOM helpers ran in isolated world: ${JSON.stringify(evalWorlds)}`);
+  assert.deepEqual(fontCalls, [{ standard: 96, fixed: 16 }, { standard: 48, fixed: 8 }], 'defaultFontSizes clamped to [8, 48] before doubling and restoring');
+  assert.deepEqual(late, [], 'timed-out nocss view aborted at live() before probe/shoot touched restored page');
+});
+
+test('#14 & S3: shootView runs REFBOXES_SRC in isolated world, thumbnail clamps h >= 1 and closes ImageBitmap in finally', async () => {
+  const s = new CaptureSession(1, { mode: 'snapshot', fullPage: true });
+  const sent = [];
+  s.isolatedContext = async () => 77;
+  s.evaluate = async (fn, _args, world) => { sent.push(['eval', world]); return 1; };
+  s.send = async (method, params) => {
+    sent.push([method, params]);
+    if (method === 'Page.getLayoutMetrics') return { cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 }, cssContentSize: { width: 1280, height: 1600 } };
+    if (method === 'Page.captureScreenshot') return { data: 'AA==' };
+    if (method === 'Runtime.evaluate') return { result: { value: [[0, 0, 100, 20]] } };
+    return {};
+  };
+  const origFetch = globalThis.fetch;
+  const origCreateBitmap = globalThis.createImageBitmap;
+  const origOffscreen = globalThis.OffscreenCanvas;
+  let closed = 0;
+  let canvasSize = null;
+  globalThis.fetch = async () => ({ blob: async () => new Blob() });
+  globalThis.createImageBitmap = async () => ({ width: 10000, height: 1, close() { closed++; } });
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) { canvasSize = [w, h]; }
+    getContext() { return { drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(4) }) }; }
+    async convertToBlob() { return { arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }; }
+  };
+  try {
+    const shots = await shootView(s, 'desktop', { thumb: true, fullPage: true });
+    assert.deepEqual(canvasSize, [480, 1], 'thumbnail height clamped to at least 1');
+    assert.equal(closed, 1, 'ImageBitmap closed in thumbnail');
+    const refCall = sent.find((x) => x[0] === 'Runtime.evaluate');
+    assert.equal(refCall[1].contextId, 77, 'REFBOXES_SRC evaluated in isolated world');
+    assert.equal(sent.find((x) => x[0] === 'eval')[1], 'isolated', 'devicePixelRatio evaluated in isolated world');
+    assert.equal(shots.find((x) => x.kind === 'thumbnail').height, 1);
+
+    // Also closes bitmap when convertToBlob throws (and decodeStats closes on error).
+    globalThis.OffscreenCanvas = class {
+      getContext() { return { drawImage() { throw new Error('canvas fail'); } }; }
+    };
+    await shootView(s, 'desktop', { thumb: true, fullPage: false });
+    assert.equal(closed, 2, 'ImageBitmap closed in thumbnail finally even when drawImage throws');
+    const ds = await decodeStats('AA==', 'image/webp');
+    assert.equal(ds, null);
+    assert.equal(closed, 3, 'ImageBitmap closed in decodeStats finally even when drawImage throws');
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.createImageBitmap = origCreateBitmap;
+    globalThis.OffscreenCanvas = origOffscreen;
+  }
+});
+
+test('#17: CSS.escape is applied to ids and classes in measureView vpath() and focusSamples path()', async () => {
+  const esc = (v) => String(v).replace(/([:./\[\]])/g, '\\$1');
+  globalThis.CSS = { escape: esc };
+  const makeEl = (tag, id, classes, rect) => ({
+    nodeType: 1, localName: tag, tagName: tag.toUpperCase(), id,
+    classList: classes,
+    parentElement: null, childNodes: [],
+    getClientRects: () => [rect],
+    getBoundingClientRect: () => rect,
+    hasAttribute: () => false, getAttribute: () => null,
+    setAttribute() {}, removeAttribute() {},
+    matches: () => false, closest: () => null,
+    contains: (o) => o === this,
+    style: { cssText: '', setProperty() {} },
+    querySelectorAll: () => [], querySelector: () => null,
+    scrollWidth: rect.width, clientWidth: rect.width, scrollHeight: rect.height, clientHeight: rect.height,
+  });
+  const badId = makeEl('div', 'a:b.c', [], { left: 0, right: 500, width: 500, height: 20 });
+  const badCls = makeEl('span', '', ['w-1/2', 'hover:bg'], { left: 0, right: 450, width: 450, height: 20 });
+  badId.contains = () => false;
+  badCls.contains = () => false;
+  const origDoc = globalThis.document;
+  const origCS = globalThis.getComputedStyle;
+  const origIW = globalThis.innerWidth;
+  const origIH = globalThis.innerHeight;
+  const origSX = globalThis.scrollX;
+  const origSY = globalThis.scrollY;
+  const origST = globalThis.scrollTo;
+  const origMM = globalThis.matchMedia;
+  const origNF = globalThis.NodeFilter;
+  const body = {
+    querySelectorAll: () => [badId, badCls],
+    scrollHeight: 500, innerText: 'hi', parentElement: null,
+  };
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+  globalThis.document = {
+    body,
+    documentElement: { scrollWidth: 500, scrollHeight: 500, getAttribute: () => 'ltr' },
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    createTreeWalker: () => ({ nextNode: () => null }),
+    styleSheets: [],
+  };
+  globalThis.getComputedStyle = () => ({ position: 'static', overflowX: 'visible', overflowY: 'visible', visibility: 'visible', opacity: '1', direction: 'ltr', backgroundColor: 'rgba(0,0,0,0)', fontSize: '16px', colorScheme: 'light' });
+  globalThis.innerWidth = 320;
+  globalThis.innerHeight = 640;
+  globalThis.scrollX = 0;
+  globalThis.scrollY = 0;
+  globalThis.scrollTo = () => {};
+  globalThis.matchMedia = () => ({ matches: false });
+  try {
+    const m = measureView();
+    assert.deepEqual(m.overflowers.map((o) => o.selector), ['div#a\\:b\\.c', 'span.w-1\\/2.hover\\:bg']);
+
+    // Test capture-focus focusSamples path() via runFocusProbe intercepting the passed function.
+    let samplesFn;
+    const s = new CaptureSession(1, { mode: 'snapshot' });
+    s.evaluate = async (fn) => { if (fn.name === 'focusSamples') samplesFn = fn; return { samples: [], outlineNone: 0 }; };
+    s.focusCleanup = async () => {};
+    await runFocusProbe(s, { capture: {} });
+    const btn = makeEl('button', 'btn:1', [], { left: 0, right: 50, width: 50, height: 20 });
+    const link = makeEl('a', '', ['nav:item', 'px-1/2'], { left: 0, right: 50, width: 50, height: 20 });
+    globalThis.document.querySelectorAll = (sel) => (sel === 'button, [role="button"]' ? [btn] : sel === 'nav a[href]' ? [link] : []);
+    const res = samplesFn();
+    assert.deepEqual(res.samples.map((x) => x.selector), ['a.nav\\:item.px-1\\/2', 'button#btn\\:1']);
+  } finally {
+    delete globalThis.CSS;
+    globalThis.document = origDoc;
+    globalThis.getComputedStyle = origCS;
+    globalThis.innerWidth = origIW;
+    globalThis.innerHeight = origIH;
+    globalThis.scrollX = origSX;
+    globalThis.scrollY = origSY;
+    globalThis.scrollTo = origST;
+    globalThis.matchMedia = origMM;
+    if (origNF === undefined) delete globalThis.NodeFilter; else globalThis.NodeFilter = origNF;
+  }
+});
+
+test('S14: translatedViews uses isolated world with userGesture when Translator is in isolated world, and main world without userGesture otherwise', async () => {
+  for (const hasIsolatedTranslator of [true, false]) {
+    const views = new Proxy({}, { get: (_, k) => k === 'translated-de' });
+    const s = new CaptureSession(1, { mode: 'snapshot', views });
+    const calls = [];
+    s.send = async () => ({});
+    s.shoot = async () => [{ kind: 'viewport', view: 'translated-de', data: 'AA==' }];
+    s.evaluate = async (fn, args, world, opts) => {
+      calls.push({ name: fn.name || 'anon', world, opts });
+      if (!fn.name) return { lang: 'en', hasTranslator: hasIsolatedTranslator };
+      if (fn.name === 'translatePage') return { translated: 5, eligible: 5 };
+      if (fn.name === 'viewProbe') return { ok: true, detail: '100% of text translated' };
+      if (fn.name === 'leftoverText') return { count: 0, examples: [], causes: {}, source: 'en' };
+      if (fn.name === 'measureView') return { text: 10 };
+      return true;
+    };
+    const patch = await s.captureViews({ log: { _harplus: {} } });
+    const tp = calls.find((c) => c.name === 'translatePage');
+    const vp = calls.find((c) => c.name === 'viewProbe');
+    const rt = calls.find((c) => c.name === 'restoreTranslation');
+    const expectedWorld = hasIsolatedTranslator ? 'isolated' : 'main';
+    assert.equal(tp.world, expectedWorld);
+    assert.equal(tp.opts?.userGesture, hasIsolatedTranslator, `userGesture=${hasIsolatedTranslator} for world=${expectedWorld}`);
+    assert.equal(vp.world, expectedWorld);
+    assert.equal(rt.world, expectedWorld);
+    assert.equal(patch.capture.translation['translated-de'].status, 'ok');
+  }
 });

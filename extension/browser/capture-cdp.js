@@ -2,6 +2,7 @@
 // protocol operations shared across the capture modules.
 
 export const NET_ENABLE = { maxTotalBufferSize: 200_000_000, maxResourceBufferSize: 20_000_000, maxPostDataSize: 65_536 };
+export const CHILD_NET_ENABLE = { maxTotalBufferSize: 20_000_000, maxResourceBufferSize: 5_000_000, maxPostDataSize: 65_536 };
 
 export const DEVICES = {
   mobile: {
@@ -49,10 +50,13 @@ export const FRAME_EMULATION_RESET = {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export const withTimeout = (promise, ms, label) => Promise.race([
-  promise,
-  new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)),
-]);
+export const withTimeout = (promise, ms, label) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 /**
  * Does the no-images view fail this request? Image and Media: always (request stage). A script fetch: by its response's
@@ -163,8 +167,8 @@ export async function handleChildTarget(session, { sessionId, targetInfo, waitin
       }
     }
     if (targetInfo.type === 'iframe' || targetInfo.type === 'worker') {
-      await session.send('Network.enable', NET_ENABLE, sessionId);
-      await session.networkOverrides(sessionId);
+      await session.send('Network.enable', CHILD_NET_ENABLE, sessionId);
+      if (!session.viewsRunning) await session.networkOverrides(sessionId);
       if (targetInfo.type === 'iframe') {
         await session.send('Page.enable', {}, sessionId).catch(() => {});
         // A frame that appears mid-view gets the view's emulation before it runs.
@@ -233,7 +237,8 @@ export async function getIsolatedContext(session) {
 
 /**
  * Run a self-contained function in the page. world: 'main' (page JS globals) or 'isolated' (DOM only).
- * userGesture: run it as if the user had clicked (APIs such as Translator.create need user activation).
+ * userGesture: run it as if the user had clicked (only honoured in 'isolated' world so page-controlled
+ * main-world prototypes never receive user activation).
  */
 export async function evaluateInPage(session, fn, args, world = 'isolated', { userGesture = false } = {}) {
   const params = {
@@ -241,22 +246,37 @@ export async function evaluateInPage(session, fn, args, world = 'isolated', { us
     returnByValue: true,
     awaitPromise: true,
   };
-  if (userGesture) params.userGesture = true;
+  if (userGesture && world === 'isolated') params.userGesture = true;
   if (world === 'isolated') params.contextId = await session.isolatedContext();
   const r = await session.send('Runtime.evaluate', params);
   if (r.exceptionDetails) throw new Error((r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'page error').split('\n')[0]);
   return r.result.value;
 }
 
+async function getFrameIsolatedContext(session, sid) {
+  if (session.frameIsolated?.has(sid)) return session.frameIsolated.get(sid);
+  const tree = await session.send('Page.getFrameTree', {}, sid).catch(() => null);
+  const frameId = tree?.frameTree?.frame?.id;
+  if (!frameId) return undefined;
+  const ctx = await session.send('Page.createIsolatedWorld', { frameId, worldName: 'harplus' }, sid).catch(() => null);
+  const id = ctx?.executionContextId;
+  if (id != null) (session.frameIsolated ||= new Map()).set(sid, id);
+  return id;
+}
+
 /**
- * Run a self-contained function in the page's main world and in every cross-origin frame (each its own session).
+ * Run a self-contained function in the page's isolated world and in every cross-origin frame (each its own session).
  * Returns the page's value first; frames (in parallel, 2 s each) that fail or time out are left out. The page's own failure throws.
  */
 export async function evaluateInFrames(session, fn, args, ms = 5000) {
-  const out = [await withTimeout(session.evaluate(fn, args, 'main'), ms, 'page')];
+  const out = [await withTimeout(session.evaluate(fn, args, 'isolated'), ms, 'page')];
   const expression = `(${fnSource(fn)})(${JSON.stringify(args ?? null)})`;
-  const frames = await Promise.allSettled(session.frameSessionIds().map((sid) =>
-    withTimeout(session.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sid), 2000, 'frame')));
+  const frames = await Promise.allSettled(session.frameSessionIds().map((sid) => withTimeout((async () => {
+    const contextId = await getFrameIsolatedContext(session, sid);
+    const params = { expression, returnByValue: true, awaitPromise: true };
+    if (contextId != null) params.contextId = contextId;
+    return session.send('Runtime.evaluate', params, sid);
+  })(), 2000, 'frame')));
   for (const f of frames) if (f.status === 'fulfilled' && !f.value.exceptionDetails) out.push(f.value.result.value);
   return out;
 }
