@@ -39,7 +39,7 @@ The product that writes these files is HARgus; the format keeps the name HAR-PLU
 | `analysis` | string | `"pending"` while the reading tab is finishing analysis/lookups, `"done"` once complete |
 | `tags` | string[] | user tags |
 | `notes` | string | user notes |
-| `stripped` | object | present on shared copies: `{ screenshots, bodies, console }` |
+| `stripped` | object | present on shared copies (`.lite.har`): `{ screenshots, bodies, console, credentials, notes }` — see [Sharing & redaction](#sharing--redaction) |
 
 ### `target`
 
@@ -162,7 +162,40 @@ judgments. Keep them apart so readouts stay neutral and findings stay comparable
 
 `supersedes` names findings, by their plugin's id and the finding's `id`, that this result now covers. They drop out
 of scores and finding lists only while this plugin's `status` is `ok`; if it is skipped or errored they count as usual.
-Readings without the field are unchanged. Link check supersedes `content:missing-anchors` and `network:asset-errors`.
+Readings without the field are unchanged. Link check supersedes `content:missing-anchors` and `network:asset-errors`;
+Images & alt text (`a11y-map`) supersedes `a11y-structure:bad-alt`.
+
+### Sharing & redaction
+
+Shareable `.lite.har` exports are produced by `stripForSharing()` (`extension/core/harplus.js`),
+which records what was removed in `log._harplus.stripped`:
+
+```jsonc
+"stripped": {
+  "screenshots": "thumbnail",   // "thumbnail" | "none" | "all"
+  "bodies": false,              // false when response.content.text / encoding were removed
+  "console": "counts",          // "counts" when console message texts were cleared
+  "credentials": true,          // true when sensitive credentials were redacted (default)
+  "notes": true                 // true when user notes were cleared (default)
+}
+```
+
+When `stripped.credentials` is `true` (the default for `.lite.har` exports and remote plugin
+payloads):
+
+- Sensitive request and response headers (`Authorization`, `Proxy-Authorization`, `Cookie`,
+  `Set-Cookie`, `X-API-Key`, `X-Auth-Token`, `X-CSRF-Token`, `X-XSRF-Token`, and headers matching
+  `token`, `secret`, `auth`, `api_key`/`api-key`, or `session`) are replaced with `"[REDACTED]"`;
+  `Location` and `Referer` header URLs have sensitive query parameters and embedded credentials
+  redacted.
+- Parsed `request.cookies[*].value` and `response.cookies[*].value` are cleared to `""`.
+- `request.postData` is removed.
+- Embedded URL credentials (`user:pass@`) and sensitive query parameters (`token`, `secret`,
+  `auth`, `signature`, `sig`, `key`, `code`, `password`/`passwd`/`pwd`, `session`, `jwt`,
+  `api_key`, etc.) are replaced with `REDACTED` across entry URLs, `request.queryString`,
+  `response.redirectURL`, `_initiator.url`, URL-valued `pages[*].title`, `target.url` /
+  `target.finalUrl`, and console entry URLs.
+- User `notes` are cleared unless explicitly kept (`notes: true` option, giving `stripped.notes: false`).
 
 ## Entry fields
 

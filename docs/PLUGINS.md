@@ -45,7 +45,7 @@ export default {
   ],
 
   // page phase only
-  world: 'isolated',               // 'isolated' = DOM only (default) · 'main' = page JS globals too
+  world: 'isolated',               // 'isolated' = DOM only (default; userGesture allowed here only) · 'main' = page JS globals too
   collect(options) { /* runs IN the page; self-contained; return JSON */ },
   collectArgs(ctx) { return {}; }, // optional: argument for collect (defaults to ctx.options)
   inject: [],                      // optional: script URLs evaluated before collect (see axe.js)
@@ -76,6 +76,7 @@ the page, so they **cannot use imports or outer variables**. Pass what they need
 | `ctx.target` | `{ url, finalUrl, host, origin, domain, site, title }` |
 | `ctx.options` | this plugin's options merged over defaults |
 | `ctx.keys` | API keys from Options (`pagespeed`, `ipinfo`, `abuseipdb`, `virustotal`, `greynoise`) |
+| `ctx.offline` | `true` when offline mode is active (`env.offline` or `settings.phases.enrich === false`, e.g. CLI `--no-lookups`); plugins that fetch optional reference data must make no network calls |
 | `ctx.results` | results of plugins that already ran |
 | `ctx.collected` | page phase: `collect()` output |
 | `ctx.probe` | `probe.collect()` output, if captured |
@@ -88,7 +89,7 @@ the page, so they **cannot use imports or outer variables**. Pass what they need
 | `ctx.signal` | `AbortSignal` for the plugin's timeout |
 | `ctx.progress(text)` | shows running text on the reading tab's checklist, for example "Checking links 42/120"; a no-op in the CLI unless the CLI's `onProgress` prints it |
 | `ctx.skip(reason)` | stop with status `skipped` (not an error) |
-| `ctx.util` | helpers from `core/har-util.js`: `mainEntry`, `redirectChain`, `serverIPs`, `header`, `resHeader`, `registrableDomain`, `siteOf`, `isThirdParty`, `isIP`, `isPrivateIP`, `formatBytes`… |
+| `ctx.util` | helpers from `core/har-util.js`: `mainEntry`, `redirectChain`, `serverIPs`, `header`, `resHeader`, `registrableDomain`, `siteOf`, `isThirdParty`, `isIP`, `isPrivateIP`, `isPrivateHost`, `formatBytes`… |
 
 Throwing marks the result `error` with the message. Findings with an unknown severity become `info`.
 
@@ -231,10 +232,27 @@ Without `render()`, the viewer shows `data` with a generic renderer.
 ## Large reference data
 
 Plugins that need big datasets (the fingerprint database, web-features) download them at runtime
-with `cachedJSON(ctx.fetch, url)` from `plugins/kb/reference.js` — cached for a week in Cache
-Storage (extension) or memory (CLI). Data is not code, so this is fine under Manifest V3, and it
-keeps differently-licensed data out of the repository. `plugins/kb/fingerprints.js` is a complete
-example, including deriving probe arguments from the downloaded data.
+from pinned revisions/versions (`webappanalyzer` commit `9c3181f`, `web-features@3.50.0`) with
+`cachedJSON(ctx.fetch, url, { offline: ctx.offline })` from `plugins/kb/reference.js` — cached for a
+week in Cache Storage (extension) or memory (CLI). When `offline` is `true`, `cachedJSON` returns
+cached data if present or `null` without hitting the network. Data is not code, so this is fine
+under Manifest V3, and it keeps differently-licensed data out of the repository.
+`plugins/kb/fingerprints.js` is a complete example, including deriving probe arguments from the
+downloaded data.
+
+## Privacy and network guards
+
+- **Private-network guards:** enrich plugins must check `ctx.util.isPrivateHost(host)` and
+  `ctx.util.isPrivateIP(ip)` before sending hostnames, URLs or IPs to public third-party services,
+  and strip query strings when sending page URLs to third-party APIs (as `pagespeed` and
+  `css-validate` do).
+- **Opt-in uploaders:** plugins that upload page content (`html-validate`, `css-validate`) set
+  `defaultEnabled: false` so authenticated or local pages are never uploaded automatically, and skip
+  private/localhost targets unless a local validator endpoint is configured.
+- **No external fetches in `render()` / `glance()`:** extension pages enforce
+  `img-src 'self' data:` and standalone HTML reports enforce `default-src 'none'; img-src data:`.
+  Never emit `<img src="https://…">` in viewer or report markup; render captured `data:` thumbnails
+  (as `ui/previews.js` does) or plain text/links instead.
 
 ## Register it
 
@@ -295,9 +313,11 @@ export default {
 ## Remote plugins
 
 When a check needs another runtime (Lighthouse, a Java validator, Python, a paid API, an internal
-service), run it as an HTTP endpoint and add it under **Options → Remote plugins**. No rebuild.
+service), run it as an HTTPS endpoint (plain `http://` is allowed only for loopback: `localhost`,
+`127.0.0.1`, `[::1]`) and add it under **Options → Remote plugins**. No rebuild.
 
-Request — `POST <url>` with `content-type: application/json` (and `authorization: Bearer <token>` if set):
+Request — `POST <url>` with `content-type: application/json` (and `authorization: Bearer <token>`
+if set; when a Bearer token is set, redirects are blocked with `redirect: 'error'`):
 
 ```jsonc
 {
@@ -306,7 +326,7 @@ Request — `POST <url>` with `content-type: application/json` (and `authorizati
   "target": { "url": "…", "finalUrl": "…", "host": "…", "domain": "…", "site": "…", "title": "…" },
   "capturedAt": "2026-10-08T16:40:00.000Z",
   "readout": [ { "id": "dns", "name": "DNS", "summary": [ { "label": "…", "value": "…" } ] } ],
-  "reading": { /* only when Send = reading or reading-lite; screenshots removed */ }
+  "reading": { /* only when Send = reading or reading-lite; screenshots removed and credentials/notes redacted via stripForSharing */ }
 }
 ```
 

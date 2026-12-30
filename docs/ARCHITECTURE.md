@@ -62,7 +62,7 @@ iframes and workers via flat sessions — plus screenshots, coverage and device 
 with `capture.js` as the slim coordinator (`CaptureSession` lifecycle, CDP event dispatch and public
 API):
 
-- `capture-cdp.js` — device/throttle presets, CDP emulation, child-target handling, body fetching, script injection and page evaluation.
+- `capture-cdp.js` — device/throttle presets, CDP emulation, child-target handling, body fetching, script injection and page evaluation (defaults to isolated worlds via `Page.createIsolatedWorld` for main and cross-origin frames, and honours `userGesture` only in isolated worlds).
 - `capture-screenshots.js` — viewport, thumbnail and full-page screenshot capture plus pixel stats decoding.
 - `capture-views.js`, `capture-view-probes.js`, `capture-view-mutators.js` — extra-views orchestration, main-world layout/measurement/self-check probes and reversible DOM mutators (paired with `translate-view.js` for on-device Chrome translation).
 - `capture-focus.js` — focus-ring probe and keyboard Tab walk (paired with `keyboard-walk.js`).
@@ -79,16 +79,26 @@ and the CLI possible, and it keeps most plugin code testable in Node with fixtur
 
 **Plugins are bundled, or remote.** Manifest V3 forbids loading remote code into an extension.
 Plugins therefore ship in the package (one module + one line in `plugins/index.js`) or run outside
-it as HTTP endpoints. Remote plugins are the escape hatch for heavy or non-JS tools.
+it as HTTP endpoints. Remote plugins are the escape hatch for heavy or non-JS tools; endpoints must
+use `https://` except loopback (`localhost`, `127.0.0.1`, `[::1]`), enforced in both
+`ui/options.js` and `plugins/remote.js`, with `redirect: 'error'` when sending a Bearer token.
 
-**Public, keyless lookups first.** DNS over HTTPS instead of a DNS library; RDAP instead of WHOIS
-(port 43 is not reachable from a browser, and RDAP is structured JSON); Team Cymru's DNS interface
-for IP→ASN; Shodan InternetDB for exposure. Keyed services (ipinfo token, AbuseIPDB, VirusTotal,
-GreyNoise) are optional upgrades. Every result lists the hosts contacted.
+**Public, keyless lookups first — with unified private-network guards.** DNS over HTTPS instead of a
+DNS library; RDAP instead of WHOIS (port 43 is not reachable from a browser, and RDAP is structured
+JSON); Team Cymru's DNS interface for IP→ASN; Shodan InternetDB for exposure. Keyed services (ipinfo
+token, AbuseIPDB, VirusTotal, GreyNoise) are optional upgrades. Every result lists the hosts
+contacted. Canonical `isPrivateHost` / `isPrivateIP` helpers in `core/har-util.js` (covering IPv4,
+IPv6, IPv4-mapped IPv6, `localhost`, `*.localhost`, `*.local`, `*.internal` and `home.arpa`) guard
+enrich plugins and CLI WHOIS so private/local targets are never leaked to public lookup services.
+Upload validators (`html-validate`, `css-validate`) are opt-in (`defaultEnabled: false`) and skip
+private/localhost targets unless a local validator endpoint is configured.
 
 **One JSON file per reading.** Screenshots are embedded as base64 so a reading is a single
 portable file that any HAR tool accepts. That costs about a third more space than binary; the
-"lite" export drops bodies and large screenshots for sharing.
+shareable `.lite.har` export (`stripForSharing` in `core/harplus.js`) drops response bodies, large
+screenshots and console message text, and by default redacts sensitive credentials (`Authorization`,
+`Cookie`, `Set-Cookie`, cookie values, `postData`, sensitive query parameters and user notes),
+recording `stripped.credentials: true`.
 
 **Bundled Public Suffix List (`core/psl.js`).** `core/psl.js` embeds the full official Mozilla
 Public Suffix List (separate ICANN and Private sections as compact reversed-label tries, decoded
@@ -104,10 +114,21 @@ Library's **By site** view (`ui/library.html`, `ui/library.js`, `ui/library-card
 `ui/library-groups.css`), clustering index records by site and rendering accessible inline SVG score
 sparklines and deltas when a site has two or more scored readings.
 
-**Reference data at runtime.** The community fingerprint database (GPL-3.0) and the web-features
-dataset (Apache-2.0) are downloaded when first needed and cached for a week. HARgus ships only
-the matchers, which keeps the repository's licence independent of the data's, and keeps the data
-fresh. Without network access, the built-in signatures still work and Baseline reports an error.
+**Reference data at runtime (pinned & offline-safe).** The community `webappanalyzer` fingerprint
+database (GPL-3.0, pinned to commit `9c3181f`) and the W3C `web-features` dataset (Apache-2.0,
+pinned to `3.50.0`) are downloaded when first needed and cached for a week via `plugins/kb/reference.js`.
+HARgus ships only the matchers, which keeps the repository's licence independent of the data's while
+avoiding floating upstream URLs. Under strict offline mode (`ctx.offline`, set whenever
+`phases.enrich === false` or CLI `--no-lookups` is passed, or via a plugin's `offline` option), both
+use cached data if present and never hit the network: built-in tech signatures still run and
+Baseline skips cleanly when uncached.
+
+**Explicit CSPs and zero external fetches in UI/exports.** `extension/manifest.json` declares an
+explicit extension-page CSP (`script-src 'self'; object-src 'none'; img-src 'self' data:; base-uri 'none'; frame-src 'none';`),
+and standalone HTML reports (`ui/report.js`) and comparison exports (`ui/compare-view.js`) embed a
+strict `<meta http-equiv="Content-Security-Policy">` (`default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none';`).
+Social/search share previews (`ui/previews.js`) render only captured `data:` thumbnails and fall
+back to a text placeholder rather than issuing external `<img>` requests.
 
 **Let the browser parse.** The CSS plugin hands every stylesheet — including cross-origin ones,
 from recorded bodies, via constructable stylesheets — to the browser's own CSS parser instead of
@@ -127,9 +148,11 @@ outlines via `core/page-signals.js`. `core/page-types.js` clusters pages into te
 `core/picks.js` selects representatives into a site set (`ui/types.html`, `core/sets.js`), which
 `background.js` records sequentially via `core/round.js`. When a site blocks plain requests or
 renders client-side shells, `browser/tab-reader.js` opens a single background tab with
-`chrome.debugger` attached (`Fetch.requestPaused`) to read rendered HTML as the user — failing
-sign-out/destructive `SKIP` URLs, off-site main-frame redirects and downloads before they proceed,
-auto-dismissing JS dialogs, and bounding each page with a shared deadline.
+`chrome.debugger` attached (`Fetch.requestPaused`) to read rendered HTML as the user in an isolated
+execution world (`Page.createIsolatedWorld`) — failing sign-out/destructive `SKIP` URLs (including
+percent-encoded variants), off-site main-frame redirects, non-`http(s):` subframes and downloads
+before they proceed, closing popup tabs opened by the reader tab, auto-dismissing JS dialogs, and
+bounding each page with a shared deadline.
 
 **Punch lists and recheck.** `core/punchlist.js` converts high, medium and low findings into a
 Markdown checklist with stable `HG-` IDs (FNV-1a 32-bit of `plugin|rule|path+query|subject`) and an

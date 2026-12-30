@@ -19,6 +19,7 @@ import a11yBasics from '../../extension/plugins/a11y-basics.js';
 import a11yStructure from '../../extension/plugins/a11y-structure.js';
 import { VAGUE_LINK_WORDS } from '../../extension/core/link-text.js';
 import { JS_UNAVAILABLE } from '../../extension/core/coverage.js';
+import { activeFindings } from '../../extension/core/supersede.js';
 import { parsePunchList } from '../../extension/core/punchlist.js';
 import { parseSitePunchList } from '../../extension/core/site-punchlist.js';
 
@@ -210,13 +211,14 @@ async function main() {
     assert.ok(tabId, 'found the test tab');
 
     // Settings for the run: keep lookups on (they hit the local site / skip private IPs). Load coverage is on
-    // explicitly, so the coverage check passes whatever the default is.
+    // explicitly, so the coverage check passes whatever the default is. HTML and CSS validation are opt-in by
+    // default (defaultEnabled: false), so enable them here against the local mock validator endpoints.
     await sw.evaluate(async ({ base, full }) => {
       const { settings = {} } = await chrome.storage.local.get('settings');
       await chrome.storage.local.set({ settings: { ...settings, capture: { ...(settings.capture || {}), coverage: true }, ui: { openWhenDone: false }, plugins: {
         history: { enabled: false },
-        'html-validate': { options: { endpoint: `${base}/__mock/nu/` } },
-        'css-validate': { options: { endpoint: `${base}/__mock/css` } },
+        'html-validate': { enabled: true, options: { endpoint: `${base}/__mock/nu/` } },
+        'css-validate': { enabled: true, options: { endpoint: `${base}/__mock/css` } },
         carbon: { options: { endpoint: `${base}/__mock/greencheck/` } },
         baseline: { options: { dataUrl: `${base}/__data/web-features.json` } },
         tech: { options: { fingerprintDb: full, fingerprintSource: `${base}/__data/wa` } },
@@ -346,9 +348,11 @@ async function main() {
     // Extent fields survive the plugin host into the saved reading.
     const t24 = pst.findings.find((f) => f.id === 'targets-24');
     assert.ok(Number.isInteger(t24?.count) && Number.isInteger(t24?.of) && t24.of >= t24.count, `targets-24 count ${t24?.count} of ${t24?.of}`);
-    // Alt quality belongs to the Images panel (a11y-map) once it ran: Structure still records the images but no longer reports them.
+    // Alt quality belongs to the Images panel (a11y-map) once it ran: Structure still records the images,
+    // and a11y-map supersedes a11y-structure:bad-alt via `supersedes` rather than mutating findings directly.
     assert.ok(pst.data.badAlt.count > 0, 'Structure still detects the unhelpful alt text');
-    assert.ok(!pst.findings.some((f) => f.id === 'bad-alt'), 'bad-alt is dropped when a11y-map ran');
+    assert.ok(r1.log._harplus.plugins['a11y-map']?.supersedes?.includes('a11y-structure:bad-alt'), 'a11y-map supersedes a11y-structure:bad-alt');
+    assert.ok(!activeFindings(pst, r1.log._harplus.plugins).some((f) => f.id === 'bad-alt'), 'bad-alt is suppressed by activeFindings when a11y-map ran');
     // autocomplete-valid ran in axe, so the matching HARgus finding yields (the data still records it).
     assert.ok(pst.data.badAuto.count > 0 && !st.some((x) => /invalid autocomplete/.test(x)), 'autocomplete finding yields to axe');
     // The button's and the postcode field's broken aria-describedby count here; the unlabelled input's broken
@@ -398,7 +402,7 @@ async function main() {
     if (axeV('button-name')) assert.doesNotMatch(noNameEv, /form > button/, 'the button axe reported is not repeated');
     assert.ok(kbIds.includes('kb-skip-target') || axeV('skip-link'), 'broken skip link reported (by axe or the walk)');
     // One problem, one finding: across axe, a11y-basics, a11y-structure and a11y-map the unnamed form button and the broken skip link are each reported once.
-    const a11yFindings = ['axe', 'a11y-basics', 'a11y-structure', 'a11y-map'].flatMap((id) => (r1.log._harplus.plugins[id]?.findings || []).map((f) => ({ ...f, plugin: id })));
+    const a11yFindings = ['axe', 'a11y-basics', 'a11y-structure', 'a11y-map'].flatMap((id) => activeFindings(r1.log._harplus.plugins[id] || {}, r1.log._harplus.plugins).map((f) => ({ ...f, plugin: id })));
     const about = (re) => a11yFindings.filter((f) => re.test(String(f.evidence || '')));
     assert.ok(!a11yFindings.some((f) => f.plugin === 'a11y-basics' && f.id === 'button-name'), 'a11y-basics:button-name yields to axe (input-button-name was inapplicable, which still counts as run)');
     assert.equal(about(/(^|\n)form > button/).length, axeV('button-name') ? 1 : about(/(^|\n)form > button/).length, `unnamed form button: ${JSON.stringify(about(/form > button/).map((f) => `${f.plugin}:${f.id}`))}`);
@@ -1771,6 +1775,7 @@ async function main() {
     await page2.evaluate(() => { location.hash = 'area-content'; });
     assert.equal(await page2.locator('#area-content .pv-card').count(), 7, 'seven share previews');
     assert.ok(await page2.locator('#area-content .pv-card img[src^="data:image/webp"]').count() >= 1, 'previews use the thumbnail');
+    assert.equal(await page2.locator('#area-content .pv-card img[src^="http"]').count(), 0, 'previews never fetch external http(s) images');
     await page2.evaluate(() => { location.hash = 'screens'; });
     assert.ok(await page2.locator('#screens h2', { hasText: 'Accessibility views' }).count() === 1, 'accessibility views section');
     assert.equal(await page2.locator('#screens h2', { hasText: 'Breakpoints' }).count(), 1, 'breakpoints section');
@@ -2038,6 +2043,7 @@ async function main() {
     // The export's Page map: markers and alt labels, no script, CSS toggles; print shows every marker regardless.
     const exported = readFileSync(join(OUT, dl.suggestedFilename()), 'utf8');
     assert.doesNotMatch(exported, /<script/i, 'export has no script');
+    assert.match(exported, /<meta http-equiv="Content-Security-Policy"/i, 'standalone export includes a CSP meta tag');
     assert.match(exported, /class="pm-mark c-feature pm-img"/);
     // The export makes no requests from its CSS: every url( is a data: URL. Instrument Sans comes inlined.
     const expCss = [...exported.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n');
@@ -2161,8 +2167,29 @@ async function main() {
     console.log('· fonts', JSON.stringify(fonts));
     await page2.screenshot({ path: join(OUT, 'library.png') });
     await pageContrast(page2, 'library');
+    // Library site grouping & score trend sparklines: toggle "By site", verify group/sparkline/delta/contrast, toggle back.
+    await page2.click('button.view-btn[data-view="site"]');
+    await page2.waitForSelector('details.site-group');
+    assert.equal(await page2.getAttribute('button.view-btn[data-view="site"]', 'aria-pressed'), 'true', 'By site toggle active');
+    assert.equal(await page2.getAttribute('button.view-btn[data-view="date"]', 'aria-pressed'), 'false', 'By date toggle inactive');
+    assert.ok(await page2.locator('details.site-group').count() >= 1, 'at least one site group rendered');
+    assert.equal(await page2.locator('details.site-group .reading-card').count(), 6, 'all 6 readings rendered inside site groups');
+    assert.ok(await page2.locator('details.site-group svg.trend-spark').count() >= 1, 'score trend sparkline rendered for multi-reading site');
+    assert.ok(await page2.locator('details.site-group .trend-delta[data-dir]').count() >= 1, 'score trend delta pill rendered');
+    assert.match(await page2.locator('details.site-group svg.trend-spark').first().getAttribute('aria-label'), /^Score trend for /, 'sparkline carries accessible label');
+    await page2.screenshot({ path: join(OUT, 'library-by-site.png') });
+    await pageContrast(page2, 'library-by-site');
+    await page2.click('button.view-btn[data-view="date"]');
+    await page2.waitForSelector('#list.grid .reading-card');
+    assert.equal(await page2.getAttribute('button.view-btn[data-view="date"]', 'aria-pressed'), 'true', 'By date toggle restored');
+    assert.equal(await page2.locator('details.site-group').count(), 0, 'site groups removed in By date view');
+    log('library site grouping & sparklines passed');
     await page2.goto(extUrl('ui/options.html'));
     await page2.waitForSelector('#plugins input');
+    // HTML & CSS validation are opt-in by default so authenticated/local pages are never uploaded to W3C automatically.
+    for (const id of ['html-validate', 'css-validate']) {
+      assert.equal(await page2.getAttribute(`input[data-path="plugins.${id}.enabled"]`, 'data-default'), 'false', `${id} is off by default`);
+    }
     const before = await page2.evaluate(async () => (await (await import('/browser/store.js')).listReadings()).map((r) => [r.id, r.score, r.profile]));
     await page2.check('#scoring input[name="profile"][value="public"]');
     await page2.waitForFunction(() => /Re-scored \d+ readings/.test(document.querySelector('#rescore')?.textContent || ''), null, { timeout: 30000 });
@@ -2263,6 +2290,8 @@ async function main() {
       const { stripForSharing } = await import('/core/harplus.js');
       return stripForSharing(await getReading(rid), { screenshots: 'thumbnail', bodies: true });
     }, id1);
+    assert.equal(lite.log._harplus.stripped?.credentials, true, 'lite export marks credentials redacted');
+    assert.ok(lite.log.entries.every((e) => (e.response?.headers || []).every((h) => h.name.toLowerCase() !== 'set-cookie' || h.value === '[REDACTED]')), 'lite export redacts Set-Cookie headers');
     await writeFile(join(OUT, 'local-site.har'), JSON.stringify(lite, null, 1));
     await writeFile(join(OUT, 'local-site.full.har'), JSON.stringify(r1));
 
@@ -2361,6 +2390,7 @@ async function main() {
       await dlCmp.saveAs(cmpPath);
       const cmpDoc = readFileSync(cmpPath, 'utf8');
       assert.doesNotMatch(cmpDoc, /<script/i, 'the compare export has no script');
+      assert.match(cmpDoc, /<meta http-equiv="Content-Security-Policy"/i, 'compare export includes a CSP meta tag');
       assert.match(cmpDoc, /class="cmp-areas data"/, 'the compare export has the area table');
       await sw.evaluate(async (s) => chrome.storage.local.set({ settings: s }), saved);
       log('compare passed', `${Date.now() - tc} ms`);
@@ -2764,6 +2794,45 @@ async function main() {
         log('reading in tabs passed', `${Date.now() - tt} ms`);
       } finally {
         await sw.evaluate(async (s) => chrome.storage.local.set({ settings: s }), saved);
+      }
+    }
+
+    // 10. CLI `hargus record <url>`: record the local test site headlessly with --no-views --no-lookups.
+    {
+      const tr = Date.now();
+      const recDir = await mkdtemp(join(tmpdir(), 'harplus-cli-record-'));
+      try {
+        const tmpOut = join(recDir, 'cli-record.plus.har');
+        const siteUrl = `${base}/`;
+        const res = await new Promise((resolve) => {
+          execFile(process.execPath, [CLI, 'record', siteUrl, '--no-views', '--no-lookups', '-o', tmpOut], { timeout: 300_000 },
+            (err, stdout, stderr) => resolve({ code: err ? (err.code ?? 1) : 0, stdout, stderr }));
+        });
+        assert.equal(res.code, 0, `hargus record exited ${res.code}\nstdout: ${res.stdout}\nstderr: ${res.stderr}`);
+        assert.ok(existsSync(tmpOut), `hargus record wrote ${tmpOut}`);
+        const recorded = JSON.parse(readFileSync(tmpOut, 'utf8'));
+        assert.equal(recorded?.log?.version, '1.2', 'valid HAR 1.2 log');
+        assert.ok(Array.isArray(recorded.log.entries) && recorded.log.entries.length >= 3, `recorded entries: ${recorded.log.entries?.length}`);
+        const hpRec = recorded.log._harplus;
+        assert.ok(hpRec && hpRec.version === '0.1' && hpRec.analysis === 'done', `valid _harplus block: ${JSON.stringify({ version: hpRec?.version, analysis: hpRec?.analysis })}`);
+        assert.equal(hpRec.target?.finalUrl, siteUrl, `target finalUrl matches ${siteUrl}`);
+        assert.equal(hpRec.target?.title, 'Terra Test Outfitters — gear for the field', 'target title captured');
+        assert.equal(hpRec.capture?.mode, 'reload', 'reload capture mode');
+        const extraViewShots = (hpRec.screenshots || []).filter((s) => s.view && s.view !== 'desktop');
+        assert.deepEqual(extraViewShots, [], '--no-views captured no extra view screenshots');
+        assert.deepEqual(Object.keys(hpRec.capture?.views || {}), ['desktop'], '--no-views measured only the base desktop view');
+        const recPlugins = hpRec.plugins || {};
+        for (const id of ['meta', 'html', 'css', 'network', 'security', 'tech', 'a11y-basics', 'axe']) {
+          assert.equal(recPlugins[id]?.status, 'ok', `CLI record ${id}: ${recPlugins[id]?.status} ${recPlugins[id]?.error || ''}`);
+        }
+        // --no-lookups skips enrich plugins and keeps offline reference data off the network.
+        for (const id of ['dns', 'whois', 'links', 'html-validate', 'css-validate', 'well-known', 'carbon']) {
+          assert.equal(recPlugins[id], undefined, `--no-lookups skipped enrich plugin ${id}`);
+        }
+        assert.equal(recPlugins.baseline?.status, 'skipped', `baseline skipped offline: ${JSON.stringify(recPlugins.baseline)}`);
+        log('CLI hargus record passed:', recorded.log.entries.length, 'entries,', Object.keys(recPlugins).length, 'plugins,', `${Date.now() - tr} ms`);
+      } finally {
+        await rm(recDir, { recursive: true, force: true });
       }
     }
 

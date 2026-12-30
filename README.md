@@ -55,9 +55,9 @@ The reading page groups plugins by purpose. "Leaves your machine?" says what eac
 |---|---|---|
 | HTML composition | semantic vs. generic markup, landmarks, class conventions (BEM, utility-first, CSS Modules, CSS-in-JS), web components and shadow DOM, media, forms, inline styles/handlers, obsolete markup | no |
 | CSS composition | every stylesheet parsed by the browser (incl. cross-origin and shadow roots): layers, nesting, container queries, specificity, `!important`, custom properties, palette, typography, framework signals | no |
-| Technology stack | CMS, frameworks, servers, CDN, analytics, ads, marketing, consent and payment vendors — built-in table plus the community Wappalyzer-format database (~7,600 technologies) | downloads the database from GitHub (weekly, cached); nothing about the page |
+| Technology stack | CMS, frameworks, servers, CDN, analytics, ads, marketing, consent and payment vendors — built-in table plus the community Wappalyzer-format database (~7,600 technologies) | downloads a pinned database revision from GitHub (weekly, cached; skipped in offline mode); nothing about the page |
 | JavaScript & build | bundler/build fingerprints, modules, minification, legacy transpilation, public source maps, `eval`/`document.write`, compromised CDNs, platform API references | no |
-| Platform features (Baseline) | every HTML/CSS/JS/HTTP feature detected, labelled Widely / Newly / Limited available (W3C web-features) | downloads web-features data from jsDelivr (weekly, cached); nothing about the page |
+| Platform features (Baseline) | every HTML/CSS/JS/HTTP feature detected, labelled Widely / Newly / Limited available (W3C web-features) | downloads a pinned web-features release from jsDelivr (weekly, cached; skipped in offline mode); nothing about the page |
 | Resilience | how much of the page (text and links) survives without JavaScript, CSS or images, from the views measured during capture | no |
 | Console | uncaught errors, console errors, CSP and mixed-content violations, deprecations and browser Issues during load | no |
 | Layout | layout breakage at the edges of the busiest CSS breakpoints, and `100vw` widths | no |
@@ -70,7 +70,7 @@ The reading page groups plugins by purpose. "Leaves your machine?" says what eac
 | Page metadata | title, description, canonical, OG/Twitter, JSON-LD organization, outline, links, forms, social profiles, contacts | no |
 | Content | reading level, heading structure, navigation and links on the page | no |
 | Web vitals | LCP, CLS, FCP, TTFB, blocking time, render-blocking resources | no |
-| Images | sizes, formats, loading hints and savings measured by re-encoding the largest raster images as WebP and AVIF | re-downloads up to 20 images from their own hosts (cache-first, no cookies; no page data sent elsewhere) |
+| Images | sizes, formats, loading hints and savings measured by re-encoding the largest raster images as WebP and AVIF | re-downloads up to 20 images from their own hosts (cache-first, no cookies; skips private-network URLs when the page is public; no page data sent elsewhere) |
 | Images & alt text | every image with its alt text, a WAVE-style verdict and a thumbnail from the page screenshot | no |
 | Accessibility basics | alt text, labels, names, title, lang, zoom, duplicate IDs, tabindex, autoplay, hidden focusables | no |
 | Contrast | WCAG 2 contrast for every visible text element against its real background, with APCA as advice | no |
@@ -79,10 +79,10 @@ The reading page groups plugins by purpose. "Leaves your machine?" says what eac
 | Accessibility views | reflow (320 px), text spacing, 200% text, dark mode, forced colours, contrast preference and print, from the views measured during capture | no |
 | Network | page weight, request mix, hosts, protocols, compression, caching, errors, redirects | no |
 | Code coverage | JavaScript and CSS not used during load (via CDP coverage), with estimated transfer cost | no |
-| HTML validation | W3C Nu Html Checker errors and warnings | page HTML → validator.w3.org (or your own) |
-| CSS validation | W3C CSS Validation Service on first-party stylesheets | CSS → jigsaw.w3.org (or your own; falls back to URL if CSS was not recorded) |
+| HTML validation *(off)* | W3C Nu Html Checker errors and warnings | page HTML → validator.w3.org (or your own); off by default so authenticated/local pages are never uploaded automatically, and skips private/localhost targets unless a local validator endpoint is configured |
+| CSS validation *(off)* | W3C CSS Validation Service on first-party stylesheets | CSS → jigsaw.w3.org (or your own; falls back to URL with query string stripped if CSS was not recorded); off by default, and skips private/localhost targets unless a local validator endpoint is configured |
 | Link check | broken links, redirects, HTTPS → HTTP downgrades, Open Graph image size | requests every linked URL, on this site and elsewhere, from its own host (HEAD, then GET if HEAD fails; no cookies) and the Open Graph image; private-network links and redirects to them are skipped |
-| PageSpeed Insights | Lighthouse scores + real-user Core Web Vitals (Chrome UX Report); needs a free Google API key | URL → Google, which loads the page |
+| PageSpeed Insights | Lighthouse scores + real-user Core Web Vitals (Chrome UX Report); needs a free Google API key | URL (query string stripped) → Google, which loads the page; private/localhost targets are skipped |
 
 The link check covers external links by default. To check only links on the page's own site, turn off
 the Link check option "Also check external links". It checks up to 2,500 links by default; set "Most links to check"
@@ -145,7 +145,9 @@ display preferences (dark mode, forced colours, high contrast, print), WCAG layo
 reflow, text spacing, 200% text) and CSS breakpoint edges.
 
 **Export → Print or save as PDF** prints every page in order. **Export → Standalone HTML report**
-saves a single `.html` file that opens anywhere without the extension. From the CLI:
+saves a single `.html` file that opens anywhere without the extension — with no scripts, an explicit
+strict Content Security Policy (`default-src 'none'`), embedded `data:` screenshots/fonts only, and
+social/search previews that never fetch external `<img>` URLs. From the CLI:
 `hargus summary reading.har --report report.html`.
 
 ## Review readings
@@ -158,9 +160,11 @@ into **Sets** under the Sets tab to record repeated rounds over time.
 
 A reading page has: the overview and per-area dashboards, screenshots and extra views, all findings
 with filters, each plugin's detail, a network waterfall with request inspector, and notes/tags.
-Export as a full HAR-PLUS file, a lighter shareable one (no bodies, thumbnail only), a standalone
-HTML report, a punch list, or a Markdown brief for tickets and CRM notes. **Re-run analysis** applies
-newer plugins or settings to old readings without the live page.
+Export as a full HAR-PLUS file, a lighter shareable `.lite.har` file (no bodies, thumbnail only,
+with sensitive credentials — `Authorization`, `Cookie`, `Set-Cookie`, cookie values, `postData`,
+sensitive query parameters and notes — redacted and marked `stripped.credentials: true`), a
+standalone HTML report, a punch list, or a Markdown brief for tickets and CRM notes. **Re-run
+analysis** applies newer plugins or settings to old readings without the live page.
 
 ## Command line
 
@@ -184,8 +188,9 @@ Chromium) and `-q` / `--quiet`.
 
 Keys come from `PAGESPEED_API_KEY`, `HARPLUS_IPINFO_TOKEN`, `ABUSEIPDB_KEY`, `VT_API_KEY`, `GREYNOISE_KEY`.
 For `analyze`, page-phase plugins need the live page, so they only run in the extension or via `record`.
-The CLI queries WHOIS over port 43 directly; `--no-lookups` keeps everything (including the fingerprint
-download) offline.
+The CLI queries WHOIS over port 43 directly; `--no-lookups` enforces strict offline mode (skips all
+enrich plugins and blocks network downloads for both the `webappanalyzer` fingerprint database and the
+`web-features` Baseline dataset).
 
 ## Punch list and recheck
 
@@ -257,7 +262,8 @@ it, record the set again and export a fresh list.
 - **In-repo plugin:** one ES module that default-exports `{ id, name, phase, run() }`, added to
   `extension/plugins/index.js`. It runs in the extension, the viewer and the CLI. See
   [docs/PLUGINS.md](docs/PLUGINS.md).
-- **Remote plugin:** any HTTP endpoint, any language. Add it under Options → Remote plugins. The
+- **Remote plugin:** any HTTPS endpoint (or `http://` on loopback: `localhost`, `127.0.0.1`, `[::1]`),
+  any language. Add it under Options → Remote plugins. The
   [Lighthouse example](examples/remote-lighthouse/) turns a reading's URL into Lighthouse scores
   and findings.
 
@@ -268,6 +274,30 @@ it, record the set again and export a fresh list.
   well-known files. Fetches are made **without your cookies**.
 - Readings live in the extension's IndexedDB on your machine. API keys live in extension storage.
 - Lookups can be turned off as a group (popup → Plugins) or per plugin.
+- **Opt-in upload validators & private-network guards:** **HTML validation** and **CSS validation**
+  are off by default so authenticated or local pages are never uploaded to W3C automatically; they
+  skip private/localhost targets unless pointed at a local validator endpoint. Unified
+  `isPrivateHost` / `isPrivateIP` guards across all enrich plugins prevent private or localhost
+  targets from being sent to public lookup services.
+- **Shareable `.lite.har` redaction:** `stripForSharing` drops response bodies and full screenshots,
+  clears console message text, and redacts sensitive headers (`Authorization`, `Cookie`,
+  `Set-Cookie`, etc.), cookie values, `postData`, sensitive query parameters and personal notes by
+  default (`stripped.credentials: true`).
+- **Strict CSPs & zero external viewer fetches:** extension pages enforce
+  `script-src 'self'; object-src 'none'; img-src 'self' data:; base-uri 'none'; frame-src 'none';`,
+  and standalone HTML reports/comparisons enforce
+  `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none';`.
+  Share and search previews (`previews.js`) render only captured `data:` thumbnails and never fetch
+  external `<img>` URLs.
+- **Isolated-world execution:** capture probes/mutators (`capture-cdp.js`) and background tab reads
+  (`tab-reader.js`) execute in isolated worlds so page scripts cannot tamper with extraction or gain
+  user activation.
+- **Remote plugin transport:** remote plugin URLs must use `https://` (plain `http://` is allowed
+  only for loopback `localhost`, `127.0.0.1`, `[::1]`), and redirects are blocked when sending a
+  Bearer token.
+- **Pinned reference datasets & strict offline mode:** the `webappanalyzer` fingerprint database and
+  W3C `web-features` dataset are fetched from pinned revisions/versions, cached for a week, and make
+  zero network calls in offline mode (`--no-lookups` or enrich disabled).
 
 ## Writing the name
 
