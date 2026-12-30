@@ -82,7 +82,33 @@ export function recordTimeout(value, runs = 1) {
   return Math.min(sec * effectiveRuns, MAX_TIMEOUT_SEC);
 }
 
-const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+const isObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Recursively strips prototype-pollution keys (`__proto__`, `constructor`, `prototype`) from plain objects/arrays. */
+function sanitizeValue(v) {
+  if (Array.isArray(v)) return v.map(sanitizeValue);
+  if (!isObj(v)) return v;
+  const out = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (UNSAFE_KEYS.has(k)) continue;
+    out[k] = sanitizeValue(val);
+  }
+  return out;
+}
+
+/** Shallow-merges plain objects while skipping `__proto__`, `constructor`, and `prototype` keys at every level. */
+function safeMerge(...objs) {
+  const out = {};
+  for (const obj of objs) {
+    if (!isObj(obj)) continue;
+    for (const [k, val] of Object.entries(obj)) {
+      if (UNSAFE_KEYS.has(k)) continue;
+      out[k] = sanitizeValue(val);
+    }
+  }
+  return out;
+}
 
 const ENV_KEY_MAP = [
   ['pagespeed', 'PAGESPEED_API_KEY'],
@@ -98,7 +124,7 @@ const ENV_KEY_MAP = [
  */
 export function recordOptionsToSettings(opts = {}, extra = {}, env = process.env) {
   const base = isObj(extra) ? extra : {};
-  const out = { ...base };
+  const out = safeMerge(base);
 
   if (opts.device !== undefined && !DEVICES.includes(opts.device)) {
     throw new Error(`unknown device "${opts.device}" (use ${DEVICES.join(', ')})`);
@@ -109,35 +135,33 @@ export function recordOptionsToSettings(opts = {}, extra = {}, env = process.env
   const runs = opts.runs !== undefined ? parseRuns(opts.runs) : undefined;
 
   const baseCapture = isObj(base.capture) ? base.capture : {};
-  const capture = { ...baseCapture };
+  const capture = safeMerge(baseCapture);
   if (opts.device !== undefined) capture.device = opts.device;
   if (opts.throttle !== undefined) capture.throttle = opts.throttle;
   if (runs !== undefined) capture.runs = runs;
   if (opts['no-views']) {
     const extraViews = isObj(baseCapture.views)
-      ? Object.fromEntries(Object.keys(baseCapture.views).map((k) => [k, false]))
+      ? Object.fromEntries(Object.keys(baseCapture.views).filter((k) => !UNSAFE_KEYS.has(k)).map((k) => [k, false]))
       : {};
-    capture.views = { ...extraViews, ...NO_VIEWS };
+    capture.views = safeMerge(extraViews, NO_VIEWS);
   }
   if (Object.keys(capture).length) out.capture = capture;
 
   if (opts['no-lookups']) {
-    out.phases = { ...(isObj(base.phases) ? base.phases : {}), enrich: false };
-    const basePlugins = isObj(base.plugins) ? base.plugins : {};
-    const baseTech = isObj(basePlugins.tech) ? basePlugins.tech : {};
-    const baseTechOpts = isObj(baseTech.options) ? baseTech.options : {};
+    out.phases = safeMerge(base.phases, { enrich: false });
+    const basePlugins = safeMerge(base.plugins);
+    const baseTech = Object.hasOwn(basePlugins, 'tech') && isObj(basePlugins.tech) ? basePlugins.tech : {};
     out.plugins = {
       ...basePlugins,
-      tech: { ...baseTech, options: { ...baseTechOpts, fingerprintDb: false } },
+      tech: { ...baseTech, options: safeMerge(baseTech.options, { fingerprintDb: false }) },
     };
   }
 
   if (opts.profile !== undefined) {
-    out.scoring = { ...(isObj(base.scoring) ? base.scoring : {}), profile: opts.profile };
+    out.scoring = safeMerge(base.scoring, { profile: opts.profile });
   }
 
-  const baseKeys = isObj(base.keys) ? base.keys : {};
-  const keys = { ...baseKeys };
+  const keys = safeMerge(base.keys);
   for (const [k, envVar] of ENV_KEY_MAP) {
     if (!keys[k] && env?.[envVar]) keys[k] = env[envVar];
   }
@@ -159,25 +183,145 @@ export function withDeadline(promise, ms, label) {
  * The extension settings a headless recording uses: `stored` with `want` written over it. `want.capture` is merged
  * into the stored capture (its `views` into the stored views); `want.plugins` per plugin (its `options` merged too);
  * `want.keys`, `want.lookups`, `want.phases` and `want.scoring` key by key; `want.remotes` replaces the list.
- * The reading page never opens and history is always off. Pure.
+ * The reading page never opens and history is always off. Skips `__proto__`, `constructor`, and `prototype` keys. Pure.
  */
 export function recorderSettings(stored = {}, want = {}) {
   const s = isObj(stored) ? stored : {};
   const w = isObj(want) ? want : {};
   const wc = isObj(w.capture) ? w.capture : {};
   const old = isObj(s.capture) ? s.capture : {};
-  const capture = { ...old, ...wc, ...(isObj(wc.views) ? { views: { ...(isObj(old.views) ? old.views : {}), ...wc.views } } : {}) };
-  const plugins = { ...(isObj(s.plugins) ? s.plugins : {}) };
+  const capture = safeMerge(old, wc);
+  if (isObj(wc.views)) capture.views = safeMerge(old.views, wc.views);
+  const plugins = safeMerge(s.plugins);
   for (const [id, p] of Object.entries(isObj(w.plugins) ? w.plugins : {})) {
-    if (!isObj(p)) continue;
-    const prev = isObj(plugins[id]) ? plugins[id] : {};
-    plugins[id] = { ...prev, ...p, ...(isObj(p.options) ? { options: { ...(isObj(prev.options) ? prev.options : {}), ...p.options } } : {}) };
+    if (UNSAFE_KEYS.has(id) || !isObj(p)) continue;
+    const prev = Object.hasOwn(plugins, id) && isObj(plugins[id]) ? plugins[id] : {};
+    const merged = safeMerge(prev, p);
+    if (isObj(p.options)) merged.options = safeMerge(prev.options, p.options);
+    plugins[id] = merged;
   }
-  plugins.history = { ...(isObj(plugins.history) ? plugins.history : {}), enabled: false };
-  const out = { ...s, capture, plugins, ui: { ...(isObj(s.ui) ? s.ui : {}), openWhenDone: false } };
-  for (const k of ['keys', 'lookups', 'phases', 'scoring']) if (isObj(w[k])) out[k] = { ...(isObj(s[k]) ? s[k] : {}), ...w[k] };
-  if (Array.isArray(w.remotes)) out.remotes = w.remotes;
+  plugins.history = safeMerge(Object.hasOwn(plugins, 'history') ? plugins.history : {}, { enabled: false });
+  const out = safeMerge(s);
+  out.capture = capture;
+  out.plugins = plugins;
+  out.ui = safeMerge(s.ui, { openWhenDone: false });
+  for (const k of ['keys', 'lookups', 'phases', 'scoring']) if (isObj(w[k])) out[k] = safeMerge(s[k], w[k]);
+  if (Array.isArray(w.remotes)) out.remotes = sanitizeValue(w.remotes);
   return out;
+}
+
+const isExtensionUrl = (u) => typeof u === 'string' && u.startsWith('chrome-extension://');
+
+function originPath(raw) {
+  try {
+    const u = new URL(String(raw));
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function pickByUrl(tabs, pageUrl) {
+  if (!pageUrl) return null;
+  const exact = tabs.find((t) => t.url === pageUrl || t.pendingUrl === pageUrl);
+  if (exact) return exact.id;
+  const want = originPath(pageUrl);
+  if (want) {
+    const samePath = tabs.find((t) => originPath(t.url) === want || originPath(t.pendingUrl) === want);
+    if (samePath) return samePath.id;
+  }
+  return null;
+}
+
+/**
+ * Matches the tab created by `context.newPage()` without relying on fragile exact `page.url()` equality:
+ * prefers `initialTabId` (captured right after `newPage()` before navigation/redirects), then newly created
+ * non-extension tabs absent from `beforeIds`, falling back to URL/path matching when multiple tabs appeared. Pure.
+ */
+export function matchRecordedTabId(tabs, beforeIds = [], { initialTabId = null, pageUrl = '' } = {}) {
+  const valid = (Array.isArray(tabs) ? tabs : []).filter((t) => typeof t?.id === 'number' && t.id >= 0);
+  if (initialTabId != null && valid.some((t) => t.id === initialTabId)) return initialTabId;
+  const beforeSet = new Set(beforeIds);
+  const created = valid.filter((t) => !beforeSet.has(t.id));
+  const createdNonExt = created.filter((t) => !isExtensionUrl(t.url) && !isExtensionUrl(t.pendingUrl));
+  if (createdNonExt.length === 1) return createdNonExt[0].id;
+  if (createdNonExt.length > 1) {
+    return pickByUrl(createdNonExt, pageUrl) ?? createdNonExt.find((t) => t.active)?.id ?? createdNonExt[0].id;
+  }
+  if (created.length === 1) return created[0].id;
+  const allNonExt = valid.filter((t) => !isExtensionUrl(t.url) && !isExtensionUrl(t.pendingUrl));
+  return pickByUrl(allNonExt, pageUrl);
+}
+
+function sleep(ms, signal) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Polls `getReading(readingId)` until `analysis === 'done'`, while checking `getStatus(tabId)` so a reading-tab
+ * failure (`stage === 'error'`) or premature close (`paused`) rejects promptly instead of waiting out the full timeout.
+ */
+export async function pollReading({ tabId, readingId, getReading, getStatus, signal, pollMs = 1000 }) {
+  if (!readingId) {
+    const st = await getStatus?.(tabId);
+    throw new Error(st?.text || 'capture did not return a reading id');
+  }
+  while (!signal?.aborted) {
+    const r = await getReading(readingId);
+    if (r?.log?._harplus?.analysis === 'done') return r;
+    const st = await getStatus?.(tabId);
+    if (st?.stage === 'error' || st?.paused) {
+      // Re-check once in case the final IndexedDB write landed right as status transitioned.
+      const latest = await getReading(readingId);
+      if (latest?.log?._harplus?.analysis === 'done') return latest;
+      if (st.stage === 'error') throw new Error(st.text || 'capture analysis failed');
+      throw new Error(st.text || 'reading tab closed before analysis finished');
+    }
+    await sleep(pollMs, signal);
+  }
+  return null;
+}
+
+/** Builds the `record(url, { timeoutSec })` function bound to a Playwright context, extension service worker, and reading reader. */
+export function createPageRecorder({ context, sw, getReading, pollMs = 1000, settleMs = 2000 }) {
+  const queryTabs = () => sw.evaluate(async () => (await chrome.tabs.query({})).map((t) => ({
+    id: t.id, url: t.url || '', pendingUrl: t.pendingUrl || '', active: !!t.active,
+  })));
+  const getStatus = (tabId) => sw.evaluate((id) => {
+    const s = globalThis.harplus?.status?.get(id);
+    return s ? { stage: s.stage, text: s.text, paused: !!s.paused, readingId: s.readingId } : null;
+  }, tabId).catch(() => null);
+
+  return async (url, { timeoutSec = 300 } = {}) => {
+    const beforeIds = (await queryTabs()).map((t) => t.id);
+    const page = await context.newPage();
+    try {
+      // Snapshot the newly created tab ID before navigation so client-side redirects or popups cannot break tab matching.
+      let initialTabId = null;
+      for (let i = 0; i < 10 && initialTabId == null; i++) {
+        initialTabId = matchRecordedTabId(await queryTabs(), beforeIds);
+        if (initialTabId == null) await new Promise((r) => setTimeout(r, 50));
+      }
+      // The reading reloads the page itself; ad-heavy sites may never fire `load` within the timeout.
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+      if (settleMs > 0) await page.waitForTimeout(settleMs);
+      const tabId = matchRecordedTabId(await queryTabs(), beforeIds, { initialTabId, pageUrl: page.url() });
+      if (tabId == null) throw new Error(`no tab for ${page.url()}`);
+      // One deadline covers the capture call and the wait for analysis; aborting stops the poll once it passes.
+      const ctrl = new AbortController();
+      return await withDeadline((async () => {
+        const id = await sw.evaluate((t) => globalThis.harplus.capture(t, { mode: 'reload' }), tabId);
+        return await pollReading({ tabId, readingId: id, getReading, getStatus, signal: ctrl.signal, pollMs });
+      })(), timeoutSec * 1000, url).finally(() => ctrl.abort());
+    } finally {
+      await page.close().catch(() => {});
+    }
+  };
 }
 
 /**
@@ -212,30 +356,7 @@ export async function openRecorder({ settings = {}, headless = true } = {}) {
     const viewer = await context.newPage();
     await viewer.goto(`chrome-extension://${extId}/ui/library.html`);
     const getReading = (id) => viewer.evaluate(async (rid) => (await import('/browser/store.js')).getReading(rid), id);
-
-    const record = async (url, { timeoutSec = 300 } = {}) => {
-      const page = await context.newPage();
-      try {
-        // The reading reloads the page itself; ad-heavy sites may never fire `load` within the timeout.
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-        await page.waitForTimeout(2000);
-        const tabId = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, page.url());
-        if (!tabId) throw new Error(`no tab for ${page.url()}`);
-        // One deadline covers the capture call and the wait for analysis; `stopped` ends the poll once it passes.
-        let stopped = false;
-        return await withDeadline((async () => {
-          const id = await sw.evaluate((t) => globalThis.harplus.capture(t, { mode: 'reload' }), tabId);
-          for (; !stopped;) {
-            const r = await getReading(id);
-            if (r?.log._harplus.analysis === 'done') return r;
-            await new Promise((res) => setTimeout(res, 1000));
-          }
-          return null;
-        })(), timeoutSec * 1000, url).finally(() => { stopped = true; });
-      } finally {
-        await page.close().catch(() => {});
-      }
-    };
+    const record = createPageRecorder({ context, sw, getReading });
     return { record, close };
   } catch (e) {
     await close();

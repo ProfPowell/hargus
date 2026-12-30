@@ -2,6 +2,7 @@
 // HARgus command line: upgrade any HAR file to HAR-PLUS with the same analyze/enrich plugins
 // the extension uses, and print readouts. No dependencies (Node 20+).
 
+import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -133,10 +134,15 @@ async function writeReport(reading, plugins, file, settings = {}, { quiet = fals
   if (!quiet) stderr.write(`${C.dim('wrote')} ${file}\n`);
 }
 
-async function analyze(file, opts) {
+export async function analyze(file, opts = {}, { fetch, stderr = process.stderr } = {}) {
   const reading = await load(file);
   const enable = list(opts.enable);
   const skip = list(opts.skip);
+  const pluginCfg = {};
+  if (opts['no-lookups']) pluginCfg.tech = { options: { fingerprintDb: false } }; // fully offline
+  for (const id of enable) pluginCfg[id] = { ...(pluginCfg[id] || {}), enabled: true };
+  for (const id of skip) pluginCfg[id] = { ...(pluginCfg[id] || {}), enabled: false };
+  if (opts['no-link-check']) pluginCfg.links = { ...(pluginCfg.links || {}), enabled: false };
   const settings = {
     keys: {
       pagespeed: process.env.PAGESPEED_API_KEY, ipinfo: process.env.HARPLUS_IPINFO_TOKEN, abuseipdb: process.env.ABUSEIPDB_KEY,
@@ -144,11 +150,7 @@ async function analyze(file, opts) {
     },
     lookups: { resolver: opts.resolver || 'cloudflare' },
     phases: { enrich: !opts['no-lookups'] },
-    plugins: {
-      ...(opts['no-lookups'] ? { tech: { options: { fingerprintDb: false } } } : {}), // fully offline
-      ...Object.fromEntries([...enable.map((id) => [id, { enabled: true }]), ...skip.map((id) => [id, { enabled: false }])]),
-      ...(opts['no-link-check'] ? { links: { enabled: false } } : {}),
-    },
+    plugins: pluginCfg,
     remotes: (opts.remote || []).map((url, i) => ({ id: `cli-${i + 1}`, name: `Remote ${i + 1}`, url, send: 'reading-lite' })),
   };
   const plugins = getPlugins(settings);
@@ -157,18 +159,20 @@ async function analyze(file, opts) {
     phases: ['analyze', 'enrich'],
     settings,
     whois,
+    ...(fetch ? { fetch } : {}),
     only: list(opts.only).length ? only : undefined,
     onProgress: (p) => {
       if (opts.quiet || p.status === 'running') return;
       const mark = p.status === 'ok' ? C.green('✓') : p.status === 'error' ? C.red('✗') : C.dim('–');
-      process.stderr.write(`${mark} ${p.name}${p.error ? C.dim(` (${p.error})`) : ''}\n`);
+      stderr.write(`${mark} ${p.name}${p.error ? C.dim(` (${p.error})`) : ''}\n`);
     },
   });
   const out = opts.out || file.replace(/(\.plus)?\.(har|json)$/i, '') + '.plus.har';
   await writeFile(out, JSON.stringify(reading, null, 1));
   if (!opts.quiet) printReadout(reading, { scoring: { profile: opts.profile || 'general' } });
-  process.stderr.write(`${C.dim('wrote')} ${out}\n`);
-  if (opts.report) await writeReport(reading, plugins, opts.report, { scoring: { profile: opts.profile || 'general' } });
+  stderr.write(`${C.dim('wrote')} ${out}\n`);
+  if (opts.report) await writeReport(reading, plugins, opts.report, { scoring: { profile: opts.profile || 'general' } }, { quiet: !!opts.quiet, stderr });
+  return { reading, out, settings };
 }
 
 /** An Error that ends the command with `exitCode` (2: the punch list or recheck could not be made). */
@@ -261,15 +265,42 @@ async function recheckReading(url, settings, opts, extra = {}) {
 }
 
 /** Writes `text` to a temporary file beside `file`, then renames it over `file`: never a half-written list. */
-async function writeAtomic(file, text) {
-  const tmp = join(dirname(file), `.${basename(file)}.${process.pid}.tmp`);
+export async function writeAtomic(file, text) {
+  const tmp = join(dirname(file), `.${basename(file)}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`);
   try {
-    await writeFile(tmp, text);
+    await writeFile(tmp, text, { flag: 'wx', mode: 0o600 });
     await rename(tmp, file);
   } catch (e) {
-    await rm(tmp, { force: true });
+    if (e?.code !== 'EEXIST') await rm(tmp, { force: true });
     throw e;
   }
+}
+
+/** Validates that `raw` is an http:// or https:// URL; rejects other schemes (such as file://) with exit code 2. */
+export function requireHttpUrl(raw, label = 'URL') {
+  let u;
+  try { u = new URL(String(raw ?? '').trim()); } catch { u = null; }
+  if (!u || !/^https?:$/.test(u.protocol) || !u.hostname) {
+    throw failure(`${label} must be an http:// or https:// URL (got ${JSON.stringify(raw)})`);
+  }
+  return u;
+}
+
+/** Resolves a site-list `path` against `base` origin, rejecting non-root-relative paths or authority/origin escapes. */
+export function resolveSitePathUrl(base, path) {
+  const baseUrl = requireHttpUrl(base, 'site URL');
+  const origin = baseUrl.origin;
+  if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) {
+    throw failure(`invalid page path in list: ${JSON.stringify(path)}`);
+  }
+  let resolved;
+  try { resolved = new URL(path, origin); } catch {
+    throw failure(`invalid page path in list: ${JSON.stringify(path)}`);
+  }
+  if (!/^https?:$/.test(resolved.protocol) || resolved.origin !== origin) {
+    throw failure(`page path escapes site origin ${origin}: ${JSON.stringify(path)}`);
+  }
+  return resolved.href;
 }
 
 /** The --settings file: a JSON object shaped like the extension's settings, or {} without the option. */
@@ -283,11 +314,11 @@ async function extraSettings(file) {
 
 /** The site's address for a site list: scheme, host and optional port. */
 function siteBase(value, listUrl) {
-  if (value === undefined) return new URL(listUrl).origin;
+  if (value === undefined) return requireHttpUrl(listUrl, 'list URL').origin;
   const bad = failure("--url takes the site's address only (for example http://localhost:4321); pages come from the list");
   let u;
   try { u = new URL(value); } catch { throw bad; }
-  if (!/^https?:$/.test(u.protocol) || u.pathname !== '/' || u.search || u.hash) throw bad;
+  if (!/^https?:$/.test(u.protocol) || !u.hostname || u.pathname !== '/' || u.search || u.hash || u.username || u.password) throw bad;
   return u.origin;
 }
 
@@ -298,10 +329,12 @@ async function recheckSiteList(file, md, opts) {
   const extra = await extraSettings(opts.settings);
   const list = parseSitePunchList(md);
   if (!list) throw failure(`${file} has no readable punch list block: export a fresh list from the site card`);
+  requireHttpUrl(list.meta.url, 'list URL');
   const base = siteBase(opts.url, list.meta.url);
   const { paths, error } = pagesToCheck(list, { only: opts.only });
   if (error) throw failure(error);
   if (!paths.length) throw failure(`${file} has no pages left to check`);
+  const targetUrls = new Map(paths.map((path) => [path, resolveSitePathUrl(base, path)]));
   const settings = list.meta.settings && typeof list.meta.settings === 'object' ? list.meta.settings : {};
   const local = isLocalRecheck(list.meta.url, `${base}/`, !!opts.local);
   const plan = opts.readings ? { off: [], held: {} } : recheckPlugins(list.meta, { ids: getPlugins(extra).map((p) => p.id), local, extra });
@@ -328,7 +361,7 @@ async function recheckSiteList(file, md, opts) {
           if (!reading) throw new Error('no reading for this page');
         } else {
           recorder ||= await openRecorder({ settings: openSettings(want, recordSettings) });
-          reading = await recordWith(recorder, base + path, timeoutSec);
+          reading = await recordWith(recorder, targetUrls.get(path), timeoutSec);
         }
         const problem = interstitialNotice(reading) || pageError(reading) || punchListBlocker(reading);
         if (problem) throw new Error(problem);
@@ -372,6 +405,8 @@ async function recheck(file, opts) {
   const extra = await extraSettings(opts.settings);
   const list = parsePunchList(source);
   if (!list) throw failure(`${file} has no readable punch list block: export a fresh list from the reading`);
+  requireHttpUrl(list.meta.url, 'list URL');
+  if (opts.url !== undefined) requireHttpUrl(opts.url, '--url');
   const url = opts.url || list.meta.url;
   const path = opts.path || pathOf(url);
   const listPath = typeof list.meta.path === 'string' ? list.meta.path : pathOf(list.meta.url);

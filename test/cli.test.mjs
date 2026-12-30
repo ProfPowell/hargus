@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync,readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -858,4 +858,385 @@ test('cli record: defaults to headless, --quiet silences stderr, and closes brow
     /Recording needs Playwright: npm install/,
   );
   assert.equal(existsSync(join(dir, 'e.plus.har')), false, 'no file written on failure');
+});
+
+// ---- Wave 2 security & reliability fixes (S9, S11, S16, #21, #23) ----
+
+test('S11: single-page recheck rejects non-http(s) list.meta.url and --url with exit code 2', () => {
+  const dir = SCRATCH();
+  const har = writeJson(dir, 'site.har', fixtureWithIds());
+  const listFile = join(dir, 'list.md');
+  assert.equal(run(['punchlist', har, '-o', listFile]).status, 0);
+  const original = readFileSync(listFile, 'utf8');
+
+  // Non-http(s) --url rejected with exit 2 and list untouched.
+  for (const badUrl of ['file:///etc/passwd', 'javascript:alert(1)', 'ftp://example.com/', 'chrome://settings', 'not-a-url']) {
+    const r = run(['recheck', listFile, '--url', badUrl, '--reading', har]);
+    assert.equal(r.status, 2, `--url ${badUrl}`);
+    assert.match(r.stderr, /must be an http:\/\/ or https:\/\/ URL/);
+    assert.equal(readFileSync(listFile, 'utf8'), original);
+  }
+
+  // Tampered list.meta.url (file://, javascript:, ftp:) rejected with exit 2 even when --url or --reading is supplied.
+  for (const badMetaUrl of ['file:///etc/passwd', 'javascript:alert(1)', 'ftp://example.com/', 'data:text/html,hi']) {
+    const tampered = original.replace(/"url":"[^"]+"/, `"url":${JSON.stringify(badMetaUrl)}`);
+    const badList = join(dir, 'bad.md');
+    writeFileSync(badList, tampered);
+    const r1 = run(['recheck', badList, '--reading', har]);
+    assert.equal(r1.status, 2, `meta.url ${badMetaUrl}`);
+    assert.match(r1.stderr, /list URL must be an http:\/\/ or https:\/\/ URL/);
+    assert.equal(readFileSync(badList, 'utf8'), tampered);
+
+    const r2 = run(['recheck', badList, '--url', 'http://127.0.0.1:50574/', '--reading', har]);
+    assert.equal(r2.status, 2, `meta.url ${badMetaUrl} with valid --url`);
+    assert.equal(readFileSync(badList, 'utf8'), tampered);
+  }
+});
+
+test('S11: site-list recheck rejects non-http(s) list.meta.url and authority/origin-escaping page paths with exit 2', async () => {
+  const { resolveSitePathUrl } = await import('../cli/harplus.mjs');
+
+  // Direct unit tests on resolveSitePathUrl: accepts clean root-relative paths, blocks authority/origin escapes.
+  assert.equal(resolveSitePathUrl('https://shop.example', '/'), 'https://shop.example/');
+  assert.equal(resolveSitePathUrl('https://shop.example', '/products/a?x=1'), 'https://shop.example/products/a?x=1');
+  for (const badPath of [
+    '@evil.com/pwn', ':9999/pwn', '//evil.com/pwn', '/\\evil.com/pwn',
+    '/\t/evil.com/pwn', '/\n/evil.com/pwn', '/\r/evil.com/pwn',
+    'https://evil.com/', 'file:///etc/passwd', 'relative/path', '',
+  ]) {
+    assert.throws(
+      () => resolveSitePathUrl('https://shop.example', badPath),
+      (err) => err?.exitCode === 2,
+      `resolveSitePathUrl should reject ${JSON.stringify(badPath)} with exitCode 2`,
+    );
+  }
+
+  // Site-list CLI rejects non-http(s) list.meta.url with exit 2.
+  const f = await siteFixture();
+  const original = readFileSync(f.listFile, 'utf8');
+  for (const badMetaUrl of ['file:///etc/passwd', 'ftp://shop.example/', 'javascript:alert(1)']) {
+    const badFile = join(f.dir, 'bad-site.md');
+    const tampered = original.replace(/"url":"https:\/\/shop\.example\/"/, `"url":${JSON.stringify(badMetaUrl)}`);
+    writeFileSync(badFile, tampered);
+    const r1 = run(['recheck', badFile, '--readings', f.readings]);
+    assert.equal(r1.status, 2, `site meta.url ${badMetaUrl}`);
+    assert.match(r1.stderr, /list URL must be an http:\/\/ or https:\/\/ URL/);
+    assert.equal(readFileSync(badFile, 'utf8'), tampered);
+
+    const r2 = run(['recheck', badFile, '--url', SITE_ORIGIN, '--readings', f.readings]);
+    assert.equal(r2.status, 2, `site meta.url ${badMetaUrl} with valid --url`);
+    assert.equal(readFileSync(badFile, 'utf8'), tampered);
+  }
+
+  // Site-list CLI rejects non-http(s) --url and credentialed --url with exit 2.
+  for (const badUrl of ['file:///etc/passwd', 'ftp://shop.example', 'http://user:pass@localhost:4321']) {
+    const r = run(['recheck', f.listFile, '--url', badUrl, '--readings', f.readings]);
+    assert.equal(r.status, 2, `site --url ${badUrl}`);
+    assert.equal(readFileSync(f.listFile, 'utf8'), original);
+  }
+
+  // Site-list CLI rejects a crafted page path that bypasses naive prefix checks (e.g. tab-smuggled //evil.com).
+  const tabPath = '/\t/evil.com';
+  const smuggledFile = join(f.dir, 'smuggled-site.md');
+  const smuggled = original
+    .replace('Recorded page: `/a`', 'Recorded page: `/%09/evil.com`')
+    .replace(/"path":"\/a"/, `"path":${JSON.stringify(tabPath)}`);
+  writeFileSync(smuggledFile, smuggled);
+  const rs = run(['recheck', smuggledFile, '--url', SITE_ORIGIN, '--readings', f.readings]);
+  assert.equal(rs.status, 2, rs.stderr);
+  assert.match(rs.stderr, /escapes site origin/);
+  assert.equal(readFileSync(smuggledFile, 'utf8'), smuggled);
+});
+
+test('S9: --no-lookups in analyze and record sets phases.enrich=false and baseline/tech make 0 network calls', async () => {
+  const { analyze } = await import('../cli/harplus.mjs');
+  const { recordOptionsToSettings, recorderSettings } = await import('../cli/record.mjs');
+  const { runPlugins } = await import('../extension/core/plugin-host.js');
+  const { getPlugins } = await import('../extension/plugins/index.js');
+  const { DEFAULTS } = await import('../extension/browser/settings.js');
+  const { ensureHarPlus } = await import('../extension/core/harplus.js');
+
+  const dir = SCRATCH();
+  const har = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+  delete har.log._harplus.plugins.baseline;
+  delete har.log._harplus.plugins.tech;
+  delete har.log._harplus.plugins.dns;
+  const input = writeJson(dir, 'offline.har', har);
+
+  const fetchUrls = [];
+  const spyFetch = async (url) => {
+    fetchUrls.push(String(url));
+    throw new Error(`unexpected network fetch under --no-lookups: ${url}`);
+  };
+
+  // 1. analyze --no-lookups (also verify --enable tech does not re-enable network fetches).
+  const out = join(dir, 'offline.plus.har');
+  const res = await analyze(input, { 'no-lookups': true, enable: 'tech', out, quiet: true }, {
+    fetch: spyFetch,
+    stderr: { write: () => {} },
+  });
+  assert.equal(fetchUrls.length, 0, `expected 0 network calls, got: ${fetchUrls.join(', ')}`);
+  assert.equal(res.settings.phases.enrich, false);
+  assert.equal(res.settings.plugins.tech.options.fingerprintDb, false);
+  assert.equal(res.reading.log._harplus.plugins.baseline.status, 'skipped');
+  assert.match(res.reading.log._harplus.plugins.baseline.error, /offline mode/);
+  assert.deepEqual(res.reading.log._harplus.plugins.baseline.contacted, []);
+  assert.equal(res.reading.log._harplus.plugins.tech.status, 'ok');
+  assert.deepEqual(res.reading.log._harplus.plugins.tech.contacted, []);
+  assert.equal(res.reading.log._harplus.plugins.dns, undefined);
+
+  // 2. analyze --no-lookups --only baseline still makes 0 network calls.
+  const out2 = join(dir, 'baseline-only.plus.har');
+  const res2 = await analyze(input, { 'no-lookups': true, only: 'baseline', out: out2, quiet: true }, {
+    fetch: spyFetch,
+    stderr: { write: () => {} },
+  });
+  assert.equal(fetchUrls.length, 0);
+  assert.equal(res2.reading.log._harplus.plugins.baseline.status, 'skipped');
+  assert.match(res2.reading.log._harplus.plugins.baseline.error, /offline mode/);
+
+  // 3. record --no-lookups settings run through runPlugins also make 0 network calls in baseline and tech.
+  const recWant = recordOptionsToSettings({ 'no-lookups': true }, { phases: { enrich: true } }, {});
+  const recMerged = recorderSettings(DEFAULTS, recWant);
+  assert.equal(recMerged.phases.enrich, false);
+  const reading = ensureHarPlus(JSON.parse(readFileSync(input, 'utf8')));
+  await runPlugins(reading, getPlugins(recMerged), { phases: ['analyze', 'enrich'], settings: recMerged, fetch: spyFetch });
+  assert.equal(fetchUrls.length, 0);
+  assert.equal(reading.log._harplus.plugins.baseline.status, 'skipped');
+  assert.match(reading.log._harplus.plugins.baseline.error, /offline mode/);
+  assert.equal(reading.log._harplus.plugins.tech.status, 'ok');
+  assert.equal(reading.log._harplus.plugins.dns, undefined);
+});
+
+test('S16: writeAtomic writes with random temp name, 0o600 permissions, handles concurrency, and cleans up on error', async () => {
+  const { writeAtomic } = await import('../cli/harplus.mjs');
+  const dir = SCRATCH();
+  const target = join(dir, 'list.md');
+
+  await writeAtomic(target, 'hello world\n');
+  assert.equal(readFileSync(target, 'utf8'), 'hello world\n');
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(target).mode & 0o777, 0o600, 'file mode must be 0o600');
+  }
+
+  // Concurrent writes to the same target must not collide on temp filename.
+  await Promise.all(Array.from({ length: 8 }, (_, i) => writeAtomic(target, `version-${i}\n`)));
+  assert.match(readFileSync(target, 'utf8'), /^version-[0-7]\n$/);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+
+  // Failed rename cleans up the temp file and rethrows.
+  const dirTarget = join(dir, 'subdir');
+  mkdirSync(dirTarget);
+  writeFileSync(join(dirTarget, 'keep'), 'x');
+  await assert.rejects(() => writeAtomic(dirTarget, 'nope'));
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
+});
+
+test('#21: recorderSettings and recordOptionsToSettings strip __proto__, constructor, and prototype keys', async () => {
+  const { recorderSettings, recordOptionsToSettings } = await import('../cli/record.mjs');
+  const malicious = JSON.parse(
+    '{"__proto__":{"pollutedTop":true},"constructor":{"pollutedCtor":true},"prototype":{"pollutedProto":true},' +
+    '"capture":{"__proto__":{"pollutedCap":true},"runs":3,"views":{"__proto__":{"pollutedView":true},"constructor":{"x":1},"rtl":false}},' +
+    '"plugins":{"__proto__":{"pollutedPlugin":true},"constructor":{"evil":1},"prototype":{"evil":2},' +
+    '"tech":{"__proto__":{"p":1},"enabled":true,"options":{"__proto__":{"o":1},"constructor":{"o":2},"prototype":{"o":3},"fingerprintDb":false}}},' +
+    '"keys":{"__proto__":{"k":1},"ipinfo":"tok"},' +
+    '"lookups":{"__proto__":{"l":1},"resolver":"google"},' +
+    '"phases":{"__proto__":{"ph":1},"enrich":false},' +
+    '"scoring":{"__proto__":{"sc":1},"profile":"commerce","custom":{"__proto__":{"nested":1},"critical":[]}},' +
+    '"remotes":[{"__proto__":{"r":1},"id":"r1","url":"https://example.com/"}]}',
+  );
+  const storedBad = JSON.parse('{"__proto__":{"storedPolluted":true},"plugins":{"__proto__":{"sp":1}}}');
+
+  const fromOpts = recordOptionsToSettings({ 'no-lookups': true }, malicious, {});
+  const out = recorderSettings(storedBad, fromOpts);
+
+  // Object.prototype must remain completely clean.
+  assert.equal(({}).pollutedTop, undefined);
+  assert.equal(({}).pollutedPlugin, undefined);
+  assert.equal(({}).pollutedCap, undefined);
+  assert.equal(({}).storedPolluted, undefined);
+
+  const checkClean = (obj, label) => {
+    assert.equal(Object.getPrototypeOf(obj), Object.prototype, `${label} prototype`);
+    for (const k of ['__proto__', 'constructor', 'prototype']) {
+      assert.equal(Object.hasOwn(obj, k), false, `${label} must not own ${k}`);
+    }
+  };
+  checkClean(out, 'out');
+  checkClean(out.capture, 'out.capture');
+  checkClean(out.capture.views, 'out.capture.views');
+  checkClean(out.plugins, 'out.plugins');
+  checkClean(out.plugins.tech, 'out.plugins.tech');
+  checkClean(out.plugins.tech.options, 'out.plugins.tech.options');
+  checkClean(out.keys, 'out.keys');
+  checkClean(out.lookups, 'out.lookups');
+  checkClean(out.phases, 'out.phases');
+  checkClean(out.scoring, 'out.scoring');
+  checkClean(out.scoring.custom, 'out.scoring.custom');
+  checkClean(out.remotes[0], 'out.remotes[0]');
+
+  // Legitimate settings still merged intact.
+  assert.equal(out.capture.runs, 3);
+  assert.equal(out.capture.views.rtl, false);
+  assert.equal(out.plugins.tech.options.fingerprintDb, false);
+  assert.equal(out.plugins.history.enabled, false);
+  assert.equal(out.keys.ipinfo, 'tok');
+  assert.equal(out.lookups.resolver, 'google');
+  assert.equal(out.phases.enrich, false);
+  assert.equal(out.scoring.profile, 'commerce');
+});
+
+test('#23: matchRecordedTabId handles client-side redirects, popups, and pre-existing extension tabs', async () => {
+  const { matchRecordedTabId } = await import('../cli/record.mjs');
+  const viewer = { id: 1, url: 'chrome-extension://ext/ui/library.html', active: false };
+  const oldReading = { id: 2, url: 'chrome-extension://ext/ui/reading.html?id=prev', active: false };
+  const blank = { id: 3, url: 'about:blank', active: false };
+
+  // 1. Prefers initialTabId even after cross-origin client-side redirect and popup tab opening.
+  const tabsAfterRedirect = [
+    viewer, oldReading, blank,
+    { id: 4, url: 'https://login.other.example/auth#step2', active: false },
+    { id: 5, url: 'https://ads.example/popup', active: true },
+  ];
+  assert.equal(matchRecordedTabId(tabsAfterRedirect, [1, 2, 3], {
+    initialTabId: 4,
+    pageUrl: 'https://shop.example/original',
+  }), 4);
+
+  // 2. When initialTabId is absent/replaced, matches the sole newly created non-extension tab despite URL redirect.
+  assert.equal(matchRecordedTabId(
+    [viewer, oldReading, blank, { id: 9, url: 'https://shop.example/redirected?next=%2F#hash', active: true }],
+    [1, 2, 3],
+    { initialTabId: 4, pageUrl: 'https://shop.example/' },
+  ), 9);
+
+  // 3. When multiple new non-extension tabs appear without initialTabId, matches by origin+pathname (ignoring hash/query).
+  assert.equal(matchRecordedTabId(
+    [viewer, { id: 10, url: 'https://ads.example/pop', active: false }, { id: 11, url: 'https://shop.example/app#v2', active: false }],
+    [1],
+    { pageUrl: 'https://shop.example/app?ref=1' },
+  ), 11);
+});
+
+test('#23: createPageRecorder & pollReading fail promptly on reading-tab error/paused and handle redirects', async () => {
+  const { createPageRecorder, pollReading } = await import('../cli/record.mjs');
+  const fixture = JSON.parse(readFileSync(FIXTURE, 'utf8'));
+
+  // Helper building a mock Playwright context + service worker with mutable tabs and harplus.status.
+  function mockBrowser({ statusAfterCapture = null, finishAfterPolls = 1, redirectUrl = null, openPopup = false, returnId = 'rid-1' } = {}) {
+    const tabs = [
+      { id: 1, url: 'about:blank', active: false },
+      { id: 2, url: 'chrome-extension://ext/ui/library.html', active: false },
+    ];
+    let nextTabId = 10;
+    const statusMap = new Map();
+    let capturedTabId = null;
+    let closedPages = 0;
+    let pollCount = 0;
+
+    const sw = {
+      evaluate: async (fn, arg) => {
+        const src = String(fn);
+        if (src.includes('chrome.tabs.query')) return tabs.map((t) => ({ ...t }));
+        if (src.includes('harplus.capture')) {
+          capturedTabId = arg;
+          if (statusAfterCapture) statusMap.set(arg, statusAfterCapture);
+          return returnId;
+        }
+        if (src.includes('harplus?.status')) {
+          const s = statusMap.get(arg);
+          return s ? { stage: s.stage, text: s.text, paused: !!s.paused, readingId: s.readingId } : null;
+        }
+        throw new Error(`unexpected sw.evaluate: ${src}`);
+      },
+    };
+
+    const context = {
+      newPage: async () => {
+        const tab = { id: nextTabId++, url: 'about:blank', active: true };
+        tabs.push(tab);
+        let currentUrl = 'about:blank';
+        return {
+          goto: async (u) => {
+            currentUrl = u;
+            // Simulate client-side redirect so tab.url diverges from page.url()!
+            tab.url = redirectUrl || u;
+            if (openPopup) tabs.push({ id: nextTabId++, url: 'https://popup.example/', active: true });
+          },
+          waitForTimeout: async () => {},
+          url: () => currentUrl,
+          close: async () => {
+            closedPages++;
+            const idx = tabs.indexOf(tab);
+            if (idx >= 0) tabs.splice(idx, 1);
+          },
+        };
+      },
+    };
+
+    const getReading = async () => {
+      pollCount++;
+      const r = structuredClone(fixture);
+      r.log._harplus.analysis = pollCount >= finishAfterPolls ? 'done' : 'pending';
+      return r;
+    };
+
+    return {
+      context, sw, getReading, statusMap,
+      get capturedTabId() { return capturedTabId; },
+      get closedPages() { return closedPages; },
+      get pollCount() { return pollCount; },
+    };
+  }
+
+  // 1. Client-side redirect + popup tab: still captures the exact opened tab and finishes cleanly.
+  const m1 = mockBrowser({ finishAfterPolls: 2, redirectUrl: 'https://shop.example/welcome#promo', openPopup: true });
+  const rec1 = createPageRecorder({ context: m1.context, sw: m1.sw, getReading: m1.getReading, pollMs: 5, settleMs: 0 });
+  const reading = await rec1('https://shop.example/', { timeoutSec: 5 });
+  assert.equal(m1.capturedTabId, 10, 'captured the newly created tab despite redirect and popup');
+  assert.equal(reading.log._harplus.analysis, 'done');
+  assert.equal(m1.closedPages, 1);
+
+  // 2. Reading-tab stage === 'error' fails promptly instead of waiting for 300s timeout.
+  const m2 = mockBrowser({ finishAfterPolls: 999, statusAfterCapture: { stage: 'error', text: 'IndexedDB quota exceeded' } });
+  const rec2 = createPageRecorder({ context: m2.context, sw: m2.sw, getReading: m2.getReading, pollMs: 1000, settleMs: 0 });
+  const t0 = Date.now();
+  await assert.rejects(() => rec2('https://shop.example/', { timeoutSec: 300 }), /IndexedDB quota exceeded/);
+  assert.ok(Date.now() - t0 < 500, 'error must fail promptly without waiting for timeout');
+  assert.equal(m2.closedPages, 1);
+
+  // 3. Reading-tab closed mid-lookups (paused: true) fails promptly instead of waiting for 300s timeout.
+  const m3 = mockBrowser({ finishAfterPolls: 999, statusAfterCapture: { stage: 'analyzing', paused: true, text: 'Lookups paused — open the reading to finish' } });
+  const rec3 = createPageRecorder({ context: m3.context, sw: m3.sw, getReading: m3.getReading, pollMs: 1000, settleMs: 0 });
+  const t1 = Date.now();
+  await assert.rejects(() => rec3('https://shop.example/', { timeoutSec: 300 }), /Lookups paused/);
+  assert.ok(Date.now() - t1 < 500, 'paused reading tab must fail promptly');
+  assert.equal(m3.closedPages, 1);
+
+  // 4. Race condition: if analysis finished 'done' right as paused/error appeared, return the completed reading.
+  let reads = 0;
+  const completed = structuredClone(fixture);
+  completed.log._harplus.analysis = 'done';
+  const pending = structuredClone(fixture);
+  pending.log._harplus.analysis = 'pending';
+  const raced = await pollReading({
+    tabId: 10,
+    readingId: 'rid-race',
+    getReading: async () => (++reads === 1 ? pending : completed),
+    getStatus: async () => ({ stage: 'analyzing', paused: true, text: 'Lookups paused' }),
+    pollMs: 5,
+  });
+  assert.equal(raced.log._harplus.analysis, 'done');
+
+  // 5. Missing reading id from capture() throws immediately.
+  const m5 = mockBrowser({ returnId: null, statusAfterCapture: { stage: 'error', text: 'Debugger detached' } });
+  const rec5 = createPageRecorder({ context: m5.context, sw: m5.sw, getReading: m5.getReading, pollMs: 5, settleMs: 0 });
+  await assert.rejects(() => rec5('https://shop.example/', { timeoutSec: 300 }), /Debugger detached/);
+
+  // 6. Deadline still triggers 'timed out' when analysis stays pending with healthy status.
+  const m6 = mockBrowser({ finishAfterPolls: 999, statusAfterCapture: { stage: 'analyzing', paused: false } });
+  const rec6 = createPageRecorder({ context: m6.context, sw: m6.sw, getReading: m6.getReading, pollMs: 10, settleMs: 0 });
+  await assert.rejects(() => rec6('https://shop.example/', { timeoutSec: 0.05 }), /timed out/);
+  assert.equal(m6.closedPages, 1);
 });
