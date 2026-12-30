@@ -254,3 +254,62 @@ test('rule ids: every finding a full page can trip has an id, a reference entry 
     assert.equal(f.subject, undefined, f.id);
   }
 });
+
+test('collectArgs: includes unnamed keyboard.banner.stops alongside keyboard.stops for axe deduplication', () => {
+  const axe = { status: 'ok', data: { violations: [{ id: 'button-name', targets: ['button#banner-close', 'button#page-icon'] }] } };
+  const har = {
+    log: {
+      _harplus: {
+        capture: {
+          keyboard: {
+            banner: { stops: [{ sel: 'button#banner-close', name: '' }, { sel: 'button#banner-accept', name: 'Accept' }, { none: true }] },
+            stops: [{ sel: 'button#page-icon', name: '  ' }, { sel: 'a#ok', name: 'Home' }],
+          },
+        },
+      },
+    },
+  };
+  const args = plugin.collectArgs({ results: { axe }, har });
+  assert.deepEqual(args.kbUnnamed, ['button#banner-close', 'button#page-icon']);
+  assert.deepEqual(args.axeNameTargets, ['button#banner-close', 'button#page-icon']);
+
+  // Banner stops alone (even when page stops is empty) still pass kbUnnamed.
+  const bannerOnly = plugin.collectArgs({
+    results: { axe },
+    har: { log: { _harplus: { capture: { keyboard: { banner: { stops: [{ sel: 'button#banner-close', name: '' }] }, stops: [] } } } } },
+  });
+  assert.deepEqual(bannerOnly.kbUnnamed, ['button#banner-close']);
+});
+
+test('collect: path() escapes special characters in ids and class names using CSS.escape', () => {
+  const esc = (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
+  const mkEl = (tag, { id = '', classes = [], parent = null, text = '' } = {}) => ({
+    nodeType: 1, localName: tag, tagName: tag.toUpperCase(), id, classList: classes, parentElement: parent,
+    textContent: text, innerText: text, childNodes: [], children: [],
+    getAttribute: () => null, hasAttribute: () => false, closest: () => null, matches: () => false,
+    querySelector: () => null, querySelectorAll: () => [],
+    getClientRects: () => [{ width: 100, height: 20 }], getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }),
+  });
+  const wrap = mkEl('div', { classes: ['hover:text-lg', 'w-1/2'] });
+  const h1 = mkEl('h1', { id: ':r1:', text: 'Hello', parent: wrap });
+  const h2 = mkEl('h2', { classes: ['sm:mt-[10px]'], text: 'Sub', parent: wrap });
+  const saved = { document: globalThis.document, getComputedStyle: globalThis.getComputedStyle, location: globalThis.location, CSS: globalThis.CSS, keyPath: globalThis.keyPath, innerWidth: globalThis.innerWidth, scrollX: globalThis.scrollX, scrollY: globalThis.scrollY };
+  globalThis.CSS = { escape: esc };
+  globalThis.keyPath = (el) => el.localName;
+  globalThis.location = { protocol: 'https:', href: 'https://s.test/' };
+  globalThis.innerWidth = 1280; globalThis.scrollX = 0; globalThis.scrollY = 0;
+  globalThis.getComputedStyle = () => ({ visibility: 'visible', fontSize: '16px', clip: 'auto', clipPath: 'none', width: '100px', height: '20px', overflow: 'visible', position: 'static', display: 'block', textDecorationLine: 'none', textDecorationStyle: 'solid', fontWeight: '400', textAlign: 'left', appearance: 'auto' });
+  globalThis.document = {
+    body: { querySelectorAll: () => [] },
+    documentElement: { scrollWidth: 1280, querySelectorAll: () => [] },
+    querySelector: () => null, getElementById: () => null,
+    querySelectorAll: (s) => (s.includes('h1, h2') ? [h1, h2] : []),
+  };
+  try {
+    const c = plugin.collect({ vague: ['click here'] });
+    assert.equal(c.headings[0].selector, 'h1#\\:r1\\:');
+    assert.equal(c.headings[1].selector, 'div.hover\\:text-lg.w-1\\/2 > h2.sm\\:mt-\\[10px\\]');
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});

@@ -26,12 +26,13 @@ function collect() {
   }
   const jsonldText = JSON.stringify(jsonld);
 
+  const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
   const here = location.hostname;
   let internal = 0; let external = 0; let nofollow = 0;
   const externalUrls = new Set(); const emails = new Set(); const phones = new Set();
   for (const a of $$('a[href]')) {
     const href = a.getAttribute('href') || '';
-    if (/^mailto:/i.test(href)) { emails.add(decodeURIComponent(href.slice(7).split('?')[0])); continue; }
+    if (/^mailto:/i.test(href)) { emails.add(safeDecode(href.slice(7).split('?')[0])); continue; }
     if (/^tel:/i.test(href)) { phones.add(href.slice(4)); continue; }
     let u;
     try { u = new URL(href, document.baseURI); } catch { continue; }

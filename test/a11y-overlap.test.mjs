@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { OVERLAP, suppressedBy } from '../extension/core/a11y-overlap.js';
+import { activeFindings } from '../extension/core/supersede.js';
 import axe from '../extension/plugins/axe.js';
 import mapPlugin, { analyzeMap } from '../extension/plugins/a11y-map.js';
 import { readFileSync } from 'node:fs';
@@ -133,13 +134,17 @@ test('every emitted accessibility finding id has an OVERLAP row', () => {
   assert.deepEqual(missing, [], `no OVERLAP row for: ${missing.join(', ')}`);
 });
 
-test('a11y-map drops the Structure bad-alt finding (the Images panel owns alt quality) and its alt findings yield to axe', () => {
-  const st = { status: 'ok', findings: [{ id: 'bad-alt', title: 'x' }, { id: 'no-main', title: 'y' }] };
+test('a11y-map supersedes the Structure bad-alt finding (without mutating it) and its alt findings yield to axe', () => {
+  const st = { id: 'a11y-structure', status: 'ok', findings: [{ id: 'bad-alt', title: 'x' }, { id: 'no-main', title: 'y' }] };
   const imgs = [{ sel: 'a > img', kind: 'img', alt: '', name: '', inLink: true, adjacentText: '', src: '', box: { x: 0, y: 0, w: 1, h: 1 } },
     { sel: 'img.r', kind: 'img', alt: 'Tent', name: 'Tent', inLink: false, adjacentText: 'Tent', src: '', box: { x: 0, y: 0, w: 1, h: 1 } }];
   const results = { 'a11y-structure': st, axe: okAxe({ ranIds: ['link-name', 'image-redundant-alt'] }) };
   const r = mapPlugin.run({ log: { _harplus: {} } }, { collected: { images: imgs, doc: { w: 1, h: 1 } }, results });
-  assert.deepEqual(st.findings.map((f) => f.id), ['no-main']);
+  assert.deepEqual(st.findings.map((f) => f.id), ['bad-alt', 'no-main'], 'a11y-structure findings are not mutated directly');
+  assert.deepEqual(r.supersedes, ['a11y-structure:bad-alt']);
+  const all = { 'a11y-structure': st, 'a11y-map': { id: 'a11y-map', status: 'ok', ...r } };
+  assert.deepEqual(activeFindings(st, all).map((f) => f.id), ['no-main'], 'activeFindings drops superseded bad-alt when a11y-map is ok');
+  assert.deepEqual(activeFindings(st, { 'a11y-structure': st, 'a11y-map': { id: 'a11y-map', status: 'error', ...r } }).map((f) => f.id), ['bad-alt', 'no-main'], 'keeps bad-alt if a11y-map failed');
   assert.deepEqual(r.findings, [], 'linked-empty-alt and redundant-alt yield to axe');
   const alone = mapPlugin.run({ log: { _harplus: {} } }, { collected: { images: imgs, doc: { w: 1, h: 1 } }, results: { 'a11y-structure': { findings: [] } } });
   assert.deepEqual(alone.findings.map((f) => f.id).sort(), ['linked-empty-alt', 'redundant-alt']);

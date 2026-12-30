@@ -93,6 +93,17 @@ function minified(body) {
   return body.length / lines > 300;
 }
 
+function sourceMapDirective(body) {
+  if (!body) return null;
+  let last = null;
+  for (const m of body.matchAll(/\/\/[#@]\s*sourceMappingURL=([^\s'"]+)[^\S\r\n]*$/gm)) {
+    last = { url: m[1], end: m.index + m[0].length };
+  }
+  if (!last) return null;
+  const tail = body.slice(last.end);
+  return tail.split(/\r?\n/).every((line) => /^\s*(?:\/\/.*)?$/.test(line)) ? last.url : null;
+}
+
 function run(reading, ctx) {
   const entries = reading.log.entries.filter((e) => resourceType(e) === 'script');
   const site = ctx.target.site;
@@ -101,7 +112,7 @@ function run(reading, ctx) {
   const scripts = entries.map((e) => {
     const url = e.request.url;
     const body = bodyText(e);
-    const map = (body.match(/\/\/[#@]\s*sourceMappingURL=([^\s'"]+)\s*$/m) || [])[1] ||
+    const map = sourceMapDirective(body) ||
       header(e.response.headers, 'sourcemap') || header(e.response.headers, 'x-sourcemap');
     const tag = metaScripts.find((s) => s.src === url);
     return {

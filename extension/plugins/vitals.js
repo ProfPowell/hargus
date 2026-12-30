@@ -49,12 +49,16 @@ async function collect() {
   const resources = performance.getEntriesByType('resource');
   const blockingTime = loafs.reduce((t, f) => t + Math.max(0, (f.blockingDuration ?? f.duration - 50)), 0);
 
+  const ttfb = nav && Number.isFinite(nav.responseStart) && (nav.activationStart == null || Number.isFinite(nav.activationStart))
+    ? Math.max(0, nav.responseStart - (nav.activationStart || 0))
+    : null;
+
   return {
     visibility: document.visibilityState,
     navigation: nav ? {
       type: nav.type,
       protocol: nav.nextHopProtocol,
-      ttfb: nav.responseStart - (nav.activationStart || 0),
+      ttfb,
       domInteractive: nav.domInteractive,
       domContentLoaded: nav.domContentLoadedEventEnd,
       load: nav.loadEventEnd,

@@ -30,7 +30,10 @@ function run(reading, ctx) {
   // Cross-origin sheets the probe could not read, and no css plugin result that did: absence is not proven.
   const unread = num(prefs.unreadableSheets) > 0 && !cssOk ? 'Some stylesheets could not be read; styles for this preference may exist in them.' : undefined;
   const feature = (name) => !!(prefs.mediaFeatures?.[name] || css.mediaFeatures?.[name]);
-  const printStyles = !!prefs.mediaPrint || Object.keys(css.media || {}).some((k) => /\bprint\b/i.test(k));
+  const hasPrintMedia = (media) => (Array.isArray(media)
+    ? media.some((m) => /\bprint\b/i.test(String(Array.isArray(m) ? m[0] : m ?? '')))
+    : Object.keys(media || {}).some((k) => /\bprint\b/i.test(k)));
+  const printStyles = !!prefs.mediaPrint || hasPrintMedia(css.media);
   const findings = [];
   const summary = [];
   const checks = [];

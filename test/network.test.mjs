@@ -133,3 +133,35 @@ test('capped URL lists say "first N of M" when they stop short; full ones and ol
   const old = { ...r, data: { ...r.data, counts: undefined } };
   assert.doesNotMatch(String(plugin.render(old, h)), /first \d+ of/);
 });
+
+test('invalid startedDateTime or non-finite entry time never poisons spanMs to NaN', async () => {
+  const runEntries = async (entries, pageStart) => {
+    const reading = createReading({ entries, target: makeTarget(S, 'S', S) });
+    if (pageStart !== undefined) reading.log.pages = [{ id: 'p1', startedDateTime: pageStart, title: 'S', pageTimings: {} }];
+    await runPlugins(reading, [plugin], {});
+    const r = reading.log._harplus.plugins.network;
+    assert.equal(r.status, 'ok', r.error);
+    return r;
+  };
+  const validStart = new Date(10_000).toISOString();
+  const laterStart = new Date(10_250).toISOString();
+  const badLater = await runEntries([
+    entry(S, { type: 'document', startedDateTime: validStart, time: 50 }),
+    entry(`${S}a.js`, { type: 'script', startedDateTime: 'not-a-date', time: 100 }),
+    entry(`${S}b.js`, { type: 'script', startedDateTime: laterStart, time: 75 }),
+  ], validStart);
+  assert.equal(badLater.data.totals.spanMs, 325);
+
+  const badPageAndFirst = await runEntries([
+    entry(S, { type: 'document', startedDateTime: 'invalid', time: NaN }),
+    entry(`${S}a.js`, { type: 'script', startedDateTime: validStart, time: 120 }),
+  ], 'also-invalid');
+  assert.equal(badPageAndFirst.data.totals.spanMs, 120);
+
+  const allBad = await runEntries([
+    entry(S, { type: 'document', startedDateTime: 'bad', time: Infinity }),
+    entry(`${S}a.js`, { type: 'script', startedDateTime: '', time: -50 }),
+  ], 'bad-page');
+  assert.equal(allBad.data.totals.spanMs, 0);
+  assert.doesNotMatch(String(plugin.render(allBad, h)), /NaN/);
+});

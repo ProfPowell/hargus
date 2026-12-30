@@ -5,11 +5,18 @@ import { mainEntry, redirectChain, resHeader, headerAll, hostOf, originOf, daysB
 
 function parseCSP(value = '') {
   const map = {};
-  for (const part of value.split(';')) {
-    const [name, ...sources] = part.trim().split(/\s+/);
-    if (name && !(name.toLowerCase() in map)) map[name.toLowerCase()] = sources;
+  for (const part of String(value).split(';')) {
+    const [rawName, ...sources] = part.trim().split(/\s+/);
+    const name = rawName?.toLowerCase();
+    if (name && name !== '__proto__' && !Object.hasOwn(map, name)) {
+      map[name] = sources.map((s) => s.toLowerCase());
+    }
   }
   return map;
+}
+
+function splitPolicies(value = '') {
+  return String(value).split(',').map(parseCSP).filter((p) => Object.keys(p).length > 0);
 }
 
 const SESSIONISH = /sess|sid|auth|token|jwt|login|remember/i;
@@ -38,14 +45,16 @@ function run(reading, ctx) {
   const cspHeader = cspHeaders.join(', ') || undefined;
   const cspRO = h('content-security-policy-report-only');
   const cspMeta = ctx.results.meta?.data?.cspMeta;
-  const cspValue = cspHeaders[0] || cspMeta || '';
-  const csp = parseCSP(cspValue);
+  const headerPolicies = cspHeaders.flatMap(splitPolicies);
+  const metaPolicies = cspMeta ? splitPolicies(cspMeta) : [];
+  const policies = [...headerPolicies, ...metaPolicies];
+  const csp = policies[0] || null;
   const xfo = h('x-frame-options');
   // frame-ancestors only works when delivered as a header (browsers ignore it in <meta>); any header policy counts.
-  const frameAncestors = cspHeaders.map(parseCSP).find((p) => p['frame-ancestors'])?.['frame-ancestors'];
+  const frameAncestors = headerPolicies.find((p) => p['frame-ancestors'])?.['frame-ancestors'];
   const headers = [
     { label: 'Strict-Transport-Security', value: hsts || (https ? undefined : 'n/a — page is HTTP'), ok: https && maxAge >= 15_552_000 },
-    { label: 'Content-Security-Policy', value: cspHeader || (cspMeta ? `${cspMeta} (meta)` : cspRO ? `${cspRO} (report-only)` : undefined), ok: !!cspValue },
+    { label: 'Content-Security-Policy', value: cspHeader || (cspMeta ? `${cspMeta} (meta)` : cspRO ? `${cspRO} (report-only)` : undefined), ok: policies.length > 0 },
     { label: 'Clickjacking (X-Frame-Options / frame-ancestors)', value: xfo || (frameAncestors ? `frame-ancestors ${frameAncestors.join(' ')}` : undefined), ok: !!(xfo || frameAncestors) },
     { label: 'X-Content-Type-Options', value: h('x-content-type-options'), ok: /nosniff/i.test(h('x-content-type-options') || '') },
     { label: 'Referrer-Policy', value: h('referrer-policy'), ok: !!h('referrer-policy') },
@@ -55,15 +64,29 @@ function run(reading, ctx) {
 
   if (https && !hsts) add('missing-hsts', 'medium', 'No Strict-Transport-Security header', 'Browsers may be downgraded to HTTP on first visit.', undefined, 'https://developer.mozilla.org/docs/Web/HTTP/Headers/Strict-Transport-Security');
   else if (https && maxAge < 15_552_000) add('short-hsts', 'low', `HSTS max-age is short (${Math.round(maxAge / 86400)} days)`, 'Six months or more is recommended.');
-  if (!cspValue) add(cspRO ? 'csp-report-only' : 'missing-csp', cspRO ? 'low' : 'medium', cspRO ? 'Content-Security-Policy is report-only' : 'No Content-Security-Policy', 'CSP is the main defence-in-depth against XSS.', undefined, 'https://developer.mozilla.org/docs/Web/HTTP/CSP');
+  if (!policies.length) add(cspRO ? 'csp-report-only' : 'missing-csp', cspRO ? 'low' : 'medium', cspRO ? 'Content-Security-Policy is report-only' : 'No Content-Security-Policy', 'CSP is the main defence-in-depth against XSS.', undefined, 'https://developer.mozilla.org/docs/Web/HTTP/CSP');
   else {
-    const script = csp['script-src'] || csp['default-src'] || [];
-    const hasNonceOrHash = script.some((s) => /^'(nonce|sha\d+)-/.test(s));
-    if (script.includes("'unsafe-inline'") && !hasNonceOrHash && !script.includes("'strict-dynamic'")) add('csp-unsafe-inline', 'medium', "CSP allows 'unsafe-inline' scripts");
-    if (script.includes("'unsafe-eval'")) add('csp-unsafe-eval', 'low', "CSP allows 'unsafe-eval'");
-    if (script.some((s) => s === '*' || s === 'https:' || s === 'http:' || s === 'data:')) add('csp-wildcard-script-src', 'medium', 'CSP script sources include a wildcard or scheme-only source', script.join(' '));
-    if (!csp['object-src'] && !(csp['default-src'] || []).includes("'none'")) add('csp-no-object-src', 'low', 'CSP has no object-src restriction');
-    if (!csp['base-uri']) add('csp-no-base-uri', 'info', 'CSP has no base-uri directive');
+    // Multiple enforced policies intersect: a relaxed source only takes effect when every policy governing that
+    // directive allows it. Check both script-src-elem (for <script> elements) and script-src / default-src.
+    const elemSrcs = policies.map((p) => p['script-src-elem'] || p['script-src'] || p['default-src']).filter(Boolean);
+    const scriptSrcs = policies.map((p) => p['script-src'] || p['default-src']).filter(Boolean);
+    const everyAllows = (lists, fn) => lists.length > 0 && lists.every(fn);
+    const allowsUnsafeInline = (src) => {
+      const hasNonceOrHash = src.some((s) => /^'(nonce|sha\d+)-/.test(s));
+      return src.includes("'unsafe-inline'") && !hasNonceOrHash && !src.includes("'strict-dynamic'");
+    };
+    const allowsUnsafeEval = (src) => src.includes("'unsafe-eval'");
+    const hasWildcard = (src) => src.some((s) => s === '*' || s === 'https:' || s === 'http:' || s === 'data:');
+    if (everyAllows(elemSrcs, allowsUnsafeInline) || everyAllows(scriptSrcs, allowsUnsafeInline)) add('csp-unsafe-inline', 'medium', "CSP allows 'unsafe-inline' scripts");
+    if (everyAllows(scriptSrcs, allowsUnsafeEval) || everyAllows(elemSrcs, allowsUnsafeEval)) add('csp-unsafe-eval', 'low', "CSP allows 'unsafe-eval'");
+    const elemWild = everyAllows(elemSrcs, hasWildcard);
+    const scriptWild = everyAllows(scriptSrcs, hasWildcard);
+    if (elemWild || scriptWild) {
+      const wildSources = (elemWild ? elemSrcs : scriptSrcs).map((s) => s.join(' ')).join(', ');
+      add('csp-wildcard-script-src', 'medium', 'CSP script sources include a wildcard or scheme-only source', wildSources);
+    }
+    if (!policies.some((p) => p['object-src'] || (p['default-src'] || []).includes("'none'"))) add('csp-no-object-src', 'low', 'CSP has no object-src restriction');
+    if (!policies.some((p) => p['base-uri'])) add('csp-no-base-uri', 'info', 'CSP has no base-uri directive');
   }
   if (!xfo && !frameAncestors) add('framable', 'medium', 'Page can be framed by other sites (no X-Frame-Options or frame-ancestors)');
   if (!/nosniff/i.test(h('x-content-type-options') || '')) add('missing-nosniff', 'low', 'Missing X-Content-Type-Options: nosniff');
@@ -132,13 +155,13 @@ function run(reading, ctx) {
     if (tls.ctCompliance === 'not-compliant') add('ct-not-compliant', 'medium', 'Certificate is not Certificate Transparency compliant');
   }
   for (const c of certs) {
-    if (c.origin !== originOf(url) && c.daysLeft >= 0 && c.daysLeft < 14) add('other-cert-expiring', 'low', `Certificate for ${hostOf(c.origin)} expires in ${c.daysLeft} days`, undefined, undefined, undefined, [{ url: c.origin }], new URL(c.origin).host);
+    if (c.origin !== originOf(url) && c.daysLeft >= 0 && c.daysLeft < 14) add('other-cert-expiring', 'low', `Certificate for ${hostOf(c.origin)} expires in ${c.daysLeft} days`, undefined, undefined, undefined, [{ url: c.origin }], hostOf(c.origin));
   }
 
   const present = headers.filter((x) => x.ok).length;
   return {
     data: {
-      url, https, upgraded, headers, csp: cspValue ? csp : null, cspReportOnly: cspRO || null,
+      url, https, upgraded, headers, csp, cspReportOnly: cspRO || null,
       disclosure, cookies: cookies.slice(0, 200), mixed: mixed.slice(0, 50), tls: tls || null, certificates: certs,
       sriMissing: noSri.slice(0, 50).map((s) => s.src),
       // The true counts: mixed and sriMissing are capped at 50 (score.js reads neither).
@@ -212,8 +235,14 @@ const toMs = (t) => (typeof t === 'number' ? (t < 1e12 ? t * 1000 : t) : Date.pa
 function glance(r, h) {
   const d = r.data;
   const tls = d.tls;
-  const days = tls ? Math.round((toMs(tls.validTo) - Date.now()) / 86_400_000) : null;
-  const year = (t) => new Date(toMs(t)).toISOString().slice(0, 10);
+  const validToMs = tls ? toMs(tls.validTo) : NaN;
+  const days = Number.isFinite(validToMs) ? Math.round((validToMs - Date.now()) / 86_400_000) : null;
+  const year = (t) => {
+    const ms = toMs(t);
+    if (!Number.isFinite(ms)) return '—';
+    const dt = new Date(ms);
+    return Number.isFinite(dt.getTime()) ? dt.toISOString().slice(0, 10) : '—';
+  };
   const good = d.cookies.filter((c) => c.secure && c.httpOnly).length;
   return h.html`<div class="glance-grid">
     <section class="card"><h4>Transport &amp; headers</h4>${h.checklist([
@@ -221,7 +250,7 @@ function glance(r, h) {
       ...d.headers.map((x) => ({ label: x.label, ok: !!x.ok })),
     ])}</section>
     <section class="card">
-      ${tls ? h.html`<h4>TLS certificate · ${days} days left</h4>${h.timeline({
+      ${tls ? h.html`<h4>TLS certificate${days != null ? ` · ${days} days left` : ''}</h4>${h.timeline({
         start: toMs(tls.validFrom), end: toMs(tls.validTo), startLabel: `Issued ${year(tls.validFrom)}`,
         endLabel: `Expires ${year(tls.validTo)}`, label: 'TLS certificate validity',
       })}<p class="note">${[tls.issuer, tls.protocol].filter(Boolean).join(' · ')}</p>` : h.html`<h4>TLS certificate</h4><p class="muted">No certificate recorded.</p>`}

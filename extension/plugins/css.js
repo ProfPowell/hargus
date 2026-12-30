@@ -63,26 +63,29 @@ function collect(args) {
     }
   } catch (e) { errors.push(`shadow roots: ${e.message}`); }
 
+  const dict = () => Object.create(null);
   const inc = (map, k, n = 1) => { map[k] = (map[k] || 0) + n; };
   const S = {
     rules: 0, styleRules: 0, emptyRules: 0, selectors: 0, declarations: 0, important: 0,
     idSelectors: 0, universal: 0, nested: 0, maxNesting: 0,
     specificity: { max: [0, 0, 0], maxSelector: '', sum: [0, 0, 0] },
-    atRules: {}, media: {}, mediaFeatures: {}, supports: [], layers: [], containerQueries: 0,
-    fontFaces: [], keyframes: 0, properties: {}, values: {}, functions: {}, units: {},
-    pseudoClasses: {}, pseudoElements: {}, colors: {}, fontFamilies: {}, fontSizes: {}, zIndex: {},
-    customDefined: {}, customUsed: {}, customUsedNoFallback: {}, vendor: {}, duplicateSelectors: 0,
+    atRules: dict(), media: dict(), mediaFeatures: dict(), supports: [], layers: [], containerQueries: 0,
+    fontFaces: [], keyframes: 0, properties: dict(), values: dict(), functions: dict(), units: dict(),
+    pseudoClasses: dict(), pseudoElements: dict(), colors: dict(), fontFamilies: dict(), fontSizes: dict(), zIndex: dict(),
+    customDefined: dict(), customUsed: dict(), customUsedNoFallback: dict(), vendor: dict(), duplicateSelectors: 0,
     longestSelector: '', vwRules: 0,
   };
-  const selectorSeen = {};
+  const selectorSeen = dict();
 
   const splitTop = (text, sep) => {
-    const out = []; let depth = 0; let cur = ''; let quote = null;
+    const out = []; let depth = 0; let cur = ''; let quote = null; let escaped = false;
     for (const ch of text) {
+      if (escaped) { cur += ch; escaped = false; continue; }
+      if (ch === '\\') { cur += ch; escaped = true; continue; }
       if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
       if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
       if (ch === '(' || ch === '[') depth++;
-      if (ch === ')' || ch === ']') depth--;
+      if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
       if (ch === sep && depth === 0) { out.push(cur); cur = ''; } else cur += ch;
     }
     if (cur.trim()) out.push(cur);
@@ -301,7 +304,7 @@ function collect(args) {
       used: Object.keys(S.customUsed).length,
       unused: Object.keys(S.customDefined).filter((k) => !S.customUsed[k]).slice(0, 200),
       undefinedUsed: Object.keys(S.customUsedNoFallback).filter((k) => !S.customDefined[k]).slice(0, 100),
-      prefixes: top(Object.keys(S.customDefined).reduce((acc, k) => { const p = (k.match(/^--([a-z0-9]+)-/i) || [])[1]; if (p) acc[p] = (acc[p] || 0) + 1; return acc; }, {}), 15),
+      prefixes: top(Object.keys(S.customDefined).reduce((acc, k) => { const p = (k.match(/^--([a-z0-9]+)-/i) || [])[1]; if (p) acc[p] = (acc[p] || 0) + 1; return acc; }, dict()), 15),
     },
     vendor: top(S.vendor, 40),
     vwRules: S.vwRules,
@@ -389,7 +392,7 @@ function run(reading, ctx) {
     unreadable.filter((x) => x.href).map((x) => ({ url: x.href })));
 
   const totalBytes = c.sheets.reduce((n, x) => n + (x.bytes || 0), 0);
-  const kinds = c.sheets.reduce((acc, x) => { acc[x.kind] = (acc[x.kind] || 0) + 1; return acc; }, {});
+  const kinds = c.sheets.reduce((acc, x) => { acc[x.kind] = (acc[x.kind] || 0) + 1; return acc; }, Object.create(null));
   const breakpoints = Object.keys(c.mediaFeatures).length
     ? c.media.map(([q]) => (q.match(/(min|max)-width:\s*([\d.]+(px|em|rem))|width\s*[<>]=?\s*([\d.]+(px|em|rem))/) || [])[0]).filter(Boolean)
     : [];

@@ -4,19 +4,29 @@
 // runtime, cached for a week, and only the matcher below lives in this repo.
 // Pattern syntax: "regex\;version:\1\;confidence:50" (https://github.com/enthec/webappanalyzer/blob/main/README.md)
 
-export const DEFAULT_SOURCE = 'https://raw.githubusercontent.com/enthec/webappanalyzer/main/src';
+export const DEFAULT_SOURCE = 'https://raw.githubusercontent.com/enthec/webappanalyzer/9c3181f/src';
 const FILES = ['_', ...'abcdefghijklmnopqrstuvwxyz'];
 import { cachedJSON, TTL } from './reference.js';
 
+export const MATCH_LIMITS = {
+  maxHtmlChars: 150_000,
+  maxCssChars: 150_000,
+  maxScriptChars: 200_000,
+  maxPerScriptChars: 50_000,
+  maxValueChars: 2_000,
+  maxMs: 2_500,
+};
+
 let memo = null;
 
-export async function loadFingerprints(fetchFn, source = DEFAULT_SOURCE) {
+export async function loadFingerprints(fetchFn, source = DEFAULT_SOURCE, { offline = false } = {}) {
   source = String(source || DEFAULT_SOURCE).replace(/\/$/, '');
   if (memo?.source === source && Date.now() - memo.at < TTL) return memo.db;
   const [categories, ...parts] = await Promise.all([
-    cachedJSON(fetchFn, `${source}/categories.json`),
-    ...FILES.map((f) => cachedJSON(fetchFn, `${source}/technologies/${f}.json`)),
+    cachedJSON(fetchFn, `${source}/categories.json`, { offline }),
+    ...FILES.map((f) => cachedJSON(fetchFn, `${source}/technologies/${f}.json`, { offline })),
   ]);
+  if (!categories || parts.some((p) => !p)) return null;
   const db = compile({ categories, technologies: Object.assign({}, ...parts), source });
   memo = { source, at: Date.now(), db };
   return db;
@@ -122,7 +132,14 @@ function resolveVersion(template, m) {
  *            cookies{name:value}, meta{name:[values]}, js{path:value}, dom{sel:[{attrs,props,text}]} }
  * Returns detections: [{ name, categories, version, confidence, evidence[], website, description }]
  */
-export function match(db, signals, { maxScriptChars = 600_000, maxValueChars = 2_000 } = {}) {
+export function match(db, signals, {
+  maxHtmlChars = MATCH_LIMITS.maxHtmlChars,
+  maxCssChars = MATCH_LIMITS.maxCssChars,
+  maxScriptChars = MATCH_LIMITS.maxScriptChars,
+  maxPerScriptChars = MATCH_LIMITS.maxPerScriptChars,
+  maxValueChars = MATCH_LIMITS.maxValueChars,
+  maxMs = MATCH_LIMITS.maxMs,
+} = {}) {
   const hits = new Map();
   const hit = (t, p, value, evidence) => {
     if (!p.re) return false;
@@ -136,8 +153,8 @@ export function match(db, signals, { maxScriptChars = 600_000, maxValueChars = 2
     hits.set(t.name, h);
     return true;
   };
-  // Community patterns are not written for adversarial input: cap every short signal so a single
-  // pathological value (a megabyte-long URL or header) cannot stall matching.
+  // Community patterns are not written for adversarial input: cap every signal and enforce a wall-clock
+  // budget so ~7,600 community regexes cannot hang the tab on huge bodies.
   const cap = (v) => String(v ?? '').slice(0, maxValueChars);
   const own = (obj, k) => obj != null && Object.prototype.hasOwnProperty.call(obj, k);
   const capList = (v) => [].concat(v ?? []).map(cap);
@@ -146,11 +163,14 @@ export function match(db, signals, { maxScriptChars = 600_000, maxValueChars = 2
     for (const k of Object.keys(obj || {})) out.set(k, capList(obj[k]));
     return out;
   };
-  const html = String(signals.html || '');
-  const css = String(signals.css || '');
-  let budget = maxScriptChars;
+  const html = String(signals.html || '').slice(0, Math.max(0, maxHtmlChars));
+  const css = String(signals.css || '').slice(0, Math.max(0, maxCssChars));
+  let budget = Math.max(0, maxScriptChars);
+  const perScript = Math.max(0, maxPerScriptChars);
   const scripts = (signals.scripts || []).map((s) => {
-    const part = String(s).slice(0, Math.max(0, budget));
+    const take = Math.min(budget, perScript);
+    if (take <= 0) return '';
+    const part = String(s).slice(0, take);
     budget -= part.length;
     return part;
   }).filter(Boolean);
@@ -164,13 +184,35 @@ export function match(db, signals, { maxScriptChars = 600_000, maxValueChars = 2
   const js = signals.js || {};
   const dom = signals.dom || {};
   const exists = parsePattern('');
+  const deadline = Number.isFinite(maxMs) && maxMs >= 0 ? Date.now() + maxMs : Infinity;
+  const timedOut = () => Date.now() > deadline;
 
   for (const t of db.techs) {
+    if (timedOut()) break;
     for (const p of t.url) hit(t, p, url, 'url');
-    if (html) for (const p of t.html) hit(t, p, html, 'html');
-    if (css) for (const p of t.css) hit(t, p, css, 'css');
-    for (const p of t.scriptSrc) for (const src of scriptSrc) hit(t, p, src, `script ${src.slice(0, 90)}`);
-    for (const p of t.scripts) for (const s of scripts) hit(t, p, s, 'script content');
+    if (html) {
+      for (const p of t.html) {
+        if (timedOut()) break;
+        hit(t, p, html, 'html');
+      }
+    }
+    if (css) {
+      for (const p of t.css) {
+        if (timedOut()) break;
+        hit(t, p, css, 'css');
+      }
+    }
+    for (const p of t.scriptSrc) {
+      if (timedOut()) break;
+      for (const src of scriptSrc) hit(t, p, src, `script ${src.slice(0, 90)}`);
+    }
+    for (const p of t.scripts) {
+      if (timedOut()) break;
+      for (const s of scripts) {
+        if (timedOut()) break;
+        hit(t, p, s, 'script content');
+      }
+    }
     for (const p of t.xhr) for (const x of xhr) hit(t, p, x, `request ${x}`);
     if (certIssuer) for (const p of t.certIssuer) hit(t, p, certIssuer, `certificate issuer ${certIssuer}`);
     for (const [name, ps] of t.headers) {

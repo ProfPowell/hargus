@@ -169,3 +169,77 @@ test('render: a header that is present but failing says why', () => {
   assert.match(http, /max-age=86400 \(ignored over HTTP\)/);
   assert.match(http, /<dd>n\/a — page is HTTP<\/dd>/);
 });
+
+async function runWithHeaders(headers, extraTls = {}) {
+  const reading = createReading({
+    entries: [entry(S, { type: 'document', headers })],
+    tls: extraTls,
+    target: makeTarget(S, 'S', S),
+  });
+  await runPlugins(reading, [plugin], {});
+  const r = reading.log._harplus.plugins.security;
+  assert.equal(r.status, 'ok', r.error);
+  return r;
+}
+
+test('CSP: parses all enforced headers, comma-separated policies, case-insensitive tokens, and script-src-elem', async () => {
+  // Two separate CSP headers: first only sets frame-ancestors, second defines unsafe script policy + object-src/base-uri.
+  const multi = await runWithHeaders([
+    { name: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+    { name: 'Content-Security-Policy', value: "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' *; object-src 'none'; base-uri 'self'" },
+  ]);
+  const multiIds = multi.findings.map((f) => f.id);
+  for (const id of ['csp-unsafe-inline', 'csp-unsafe-eval', 'csp-wildcard-script-src']) assert.ok(multiIds.includes(id), `${id} in ${multiIds}`);
+  for (const id of ['csp-no-object-src', 'csp-no-base-uri', 'framable']) assert.ok(!multiIds.includes(id), `${id} should not fire`);
+
+  // Comma-separated policies in a single header.
+  const comma = await runWithHeaders([
+    { name: 'Content-Security-Policy', value: "frame-ancestors 'self', default-src 'self'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'self'" },
+  ]);
+  const commaIds = comma.findings.map((f) => f.id);
+  assert.ok(commaIds.includes('csp-unsafe-inline'));
+  assert.ok(!commaIds.includes('framable'));
+  assert.ok(!commaIds.includes('csp-no-object-src'));
+  assert.ok(!commaIds.includes('csp-no-base-uri'));
+
+  // Intersection: second policy with nonce tightens first policy's unsafe-inline.
+  const tightened = await runWithHeaders([
+    { name: 'Content-Security-Policy', value: "default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'" },
+    { name: 'Content-Security-Policy', value: "script-src 'self' 'nonce-AbC123'" },
+  ]);
+  assert.ok(!tightened.findings.some((f) => f.id === 'csp-unsafe-inline'));
+
+  // Uppercase directive names and source tokens.
+  const upper = await runWithHeaders([
+    { name: 'Content-Security-Policy', value: "DEFAULT-SRC 'SELF'; SCRIPT-SRC 'SELF' 'UNSAFE-INLINE' 'UNSAFE-EVAL' HTTPS:; OBJECT-SRC 'NONE'; BASE-URI 'SELF'" },
+  ]);
+  const upperIds = upper.findings.map((f) => f.id);
+  for (const id of ['csp-unsafe-inline', 'csp-unsafe-eval', 'csp-wildcard-script-src']) assert.ok(upperIds.includes(id), id);
+  const upperNonce = await runWithHeaders([
+    { name: 'Content-Security-Policy', value: "SCRIPT-SRC 'UNSAFE-INLINE' 'NONCE-AbC123'; OBJECT-SRC 'NONE'; BASE-URI 'SELF'" },
+  ]);
+  assert.ok(!upperNonce.findings.some((f) => f.id === 'csp-unsafe-inline'));
+
+  // script-src-elem allows unsafe-inline / wildcard even when default-src / script-src is 'self'.
+  const elem = await runWithHeaders([
+    { name: 'Content-Security-Policy', value: "default-src 'self'; script-src 'self'; script-src-elem 'self' 'unsafe-inline' data:; object-src 'none'; base-uri 'self'" },
+  ]);
+  const elemIds = elem.findings.map((f) => f.id);
+  assert.ok(elemIds.includes('csp-unsafe-inline'));
+  assert.ok(elemIds.includes('csp-wildcard-script-src'));
+});
+
+test('malformed TLS certificate origin and non-finite cert timestamps never throw', async () => {
+  const r = await runWithHeaders([], {
+    'https://s.test': { protocol: 'TLS 1.3', issuer: 'R11', validFrom: 'not-a-date', validTo: 'bad', sanCount: 0, sanList: [] },
+    'not a valid origin': { protocol: 'TLS 1.3', issuer: 'R10', validFrom: iso(-80), validTo: iso(5), sanCount: 1, sanList: [] },
+  });
+  const expiring = r.findings.find((f) => f.id === 'other-cert-expiring');
+  assert.ok(expiring, 'expiring cert finding emitted without throwing on malformed origin');
+  assert.equal(expiring.subject, undefined);
+
+  const g = String(plugin.glance(r, h));
+  assert.doesNotMatch(g, /NaN|Invalid Date/);
+  const overflowDate = String(plugin.glance({ status: 'ok', data: { ...r.data, tls: { protocol: 'TLS 1.3', issuer: 'R11', validFrom: 1e20, validTo: NaN } } }, h));
+  assert.doesNotMatch(overflowDate, /NaN|Invalid Date/);
+});

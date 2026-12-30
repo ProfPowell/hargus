@@ -98,3 +98,18 @@ test('render: a script URL that does not parse no longer throws', async () => {
   const data = { ...r.data, scripts: [...r.data.scripts, { ...r.data.scripts[0], url: 'not a url', host: '' }] };
   assert.match(String(js.render({ ...r, data }, h)), /<span class="url-path">not a url<\/span>/);
 });
+
+test('sourceMappingURL: matches the last trailing directive, ignoring embedded strings or earlier comments', async () => {
+  const r = await analyze([
+    script(`${S}both.js`, 'const s = `\n//# sourceMappingURL=embedded.map\n`;\nfunction f(){return 1;}\n//# sourceMappingURL=real.js.map\n'),
+    script(`${S}embedded-only.js`, 'const s = `\n//# sourceMappingURL=fake.map\n`;\nconsole.log(s);\n'),
+    script(`${S}with-source-url.js`, 'var a=1;\n//# sourceMappingURL=bundle.js.map\n//# sourceURL=bundle.js\n'),
+    script(`${S}legacy.js`, 'var b=2;//@ sourceMappingURL=legacy.js.map   \n'),
+  ]);
+  const byUrl = Object.fromEntries(r.data.scripts.map((s) => [s.url, s.sourceMap]));
+  assert.equal(byUrl[`${S}both.js`], `${S}real.js.map`);
+  assert.equal(byUrl[`${S}embedded-only.js`], null);
+  assert.equal(byUrl[`${S}with-source-url.js`], `${S}bundle.js.map`);
+  assert.equal(byUrl[`${S}legacy.js`], `${S}legacy.js.map`);
+  assert.equal(r.data.totals.sourceMaps, 3);
+});

@@ -32,6 +32,39 @@ async function collect(opts) {
     // Every node target (capped), for marking elements on the page; evidence still shows `samples`.
     targets: v.nodes.slice(0, maxTargets).map(target),
   });
+  // What each violation is counted against (core/extent.js); walk open Shadow DOM and accessible same-origin iframes.
+  const POP_SELS = {
+    links: 'a[href]',
+    images: 'img',
+    fields: 'input, select, textarea',
+    buttons: 'button, [role="button"], input[type="button" i], input[type="submit" i], input[type="reset" i], input[type="image" i]',
+    focusables: 'a[href], area[href], button, input:not([type="hidden"]), select, textarea, summary, iframe, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+  };
+  const population = { links: 0, images: 0, fields: 0, buttons: 0, focusables: 0 };
+  const visitedRoots = new Set();
+  let scanned = 0;
+  const walkRoot = (root) => {
+    if (!root || visitedRoots.has(root) || typeof root.querySelectorAll !== 'function' || visitedRoots.size >= 500) return;
+    visitedRoots.add(root);
+    try {
+      for (const [key, sel] of Object.entries(POP_SELS)) {
+        population[key] += root.querySelectorAll(sel)?.length || 0;
+      }
+      const all = root.querySelectorAll('*');
+      if (all && typeof all[Symbol.iterator] === 'function') {
+        for (const el of all) {
+          if (++scanned > 60_000) break;
+          if (el?.shadowRoot) walkRoot(el.shadowRoot);
+          if (el?.localName === 'iframe' || el?.localName === 'frame' || el?.tagName === 'IFRAME' || el?.tagName === 'FRAME') {
+            let doc = null;
+            try { doc = el.contentDocument; } catch { /* cross-origin frame */ }
+            if (doc) walkRoot(doc);
+          }
+        }
+      }
+    } catch { /* detached document/root */ }
+  };
+  walkRoot(document);
   return {
     engine: r.testEngine?.version,
     passes: r.passes.length,
@@ -40,14 +73,7 @@ async function collect(opts) {
     ranIds: (r.inapplicable || []).map((p) => p.id),
     violations: r.violations.map((v) => shape(v, 5, 50)),
     incomplete: r.incomplete.map((v) => shape(v, 5, 50)),
-    // What each violation is counted against (core/extent.js); the same selectors as a11y-basics' stats.
-    population: {
-      links: document.querySelectorAll('a[href]').length,
-      images: document.querySelectorAll('img').length,
-      fields: document.querySelectorAll('input, select, textarea').length,
-      buttons: document.querySelectorAll('button, [role="button"], input[type="button" i], input[type="submit" i], input[type="reset" i], input[type="image" i]').length,
-      focusables: document.querySelectorAll('a[href], area[href], button, input:not([type="hidden"]), select, textarea, summary, iframe, [contenteditable=""], [contenteditable="true"], [tabindex]:not([tabindex="-1"])').length,
-    },
+    population,
   };
 }
 

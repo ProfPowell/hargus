@@ -558,3 +558,53 @@ test('L5: a language needs at least 2 texts (one place name is not a finding)', 
   assert.deepEqual(titles(await go(col({ attrs: [...en, place] }), { detector: stub, headers: hd })), []);
   assert.deepEqual(titles(await go(col({ attrs: [...en, ...two] }), { detector: stub, headers: hd })), ['medium:2 alt texts are in Polish on a English page']);
 });
+
+test('mainDocument skips 3xx redirect hops and prefers target.finalUrl over target.url', async () => {
+  const doc = (url, status, headers) => ({ _resourceType: 'document', request: { url }, response: { status, headers: Object.entries(headers).map(([name, value]) => ({ name, value })) } });
+  const r1 = {
+    log: {
+      entries: [
+        doc('https://s.test/old', 301, { 'content-type': 'text/html; charset=iso-8859-1', 'content-language': 'fr' }),
+        doc('https://s.test/new', 200, { 'content-type': 'text/html; charset=utf-8', 'content-language': 'en' }),
+      ],
+      _harplus: { target: { url: 'https://s.test/old', finalUrl: 'https://s.test/new' } },
+    },
+  };
+  const out1 = await plugin.run(r1, { ...mk(col(), det()), target: { url: 'https://s.test/old', finalUrl: 'https://s.test/new' } });
+  assert.deepEqual(titles(out1), []);
+  assert.equal(out1.data.headerCharset, 'utf-8');
+  assert.equal(out1.data.contentLanguage, 'en');
+
+  // Same-URL 302 redirect followed by 200 document.
+  const r2 = {
+    log: {
+      entries: [
+        doc('https://s.test/', 302, { 'content-type': 'text/html', 'content-language': 'de' }),
+        doc('https://s.test/', 200, { 'content-type': 'text/html; charset=utf-8', 'content-language': 'en' }),
+      ],
+      _harplus: { target: { url: 'https://s.test/', finalUrl: 'https://s.test/' } },
+    },
+  };
+  const out2 = await plugin.run(r2, mk(col(), det()));
+  assert.deepEqual(titles(out2), []);
+  assert.equal(out2.data.headerCharset, 'utf-8');
+
+  // Two 200 docs where target.url comes first: finalUrl wins.
+  const r3 = {
+    log: {
+      entries: [
+        doc('https://s.test/old', 200, { 'content-type': 'text/html; charset=iso-8859-1' }),
+        doc('https://s.test/new', 200, { 'content-type': 'text/html; charset=utf-8' }),
+      ],
+      _harplus: {},
+    },
+  };
+  const out3 = await plugin.run(r3, { ...mk(col(), det()), target: { url: 'https://s.test/old', finalUrl: 'https://s.test/new' } });
+  assert.equal(out3.data.headerCharset, 'utf-8');
+  assert.deepEqual(titles(out3), []);
+
+  // No document entries (only a script): hasDoc stays false.
+  const r4 = { log: { entries: [{ _resourceType: 'script', request: { url: 'https://s.test/a.js' }, response: { status: 200, headers: [] } }], _harplus: {} } };
+  const out4 = await plugin.run(r4, mk(col({ metaCharset: null }), det()));
+  assert.equal(out4.data.hasDoc, false);
+});

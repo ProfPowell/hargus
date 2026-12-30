@@ -167,3 +167,61 @@ test('rule ids: all failing pairs are one contrast-pair finding (no subject); id
     assert.equal(f.subject, undefined, f.id);
   }
 });
+
+test('collect: detects dark color-scheme canvas fallback and escapes selectors with CSS.escape', () => {
+  const parse = (c) => {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(c || '');
+    if (!m) return [0, 0, 0, 0];
+    return [Number(m[1]), Number(m[2]), Number(m[3]), Math.round((m[4] == null ? 1 : Number(m[4])) * 255)];
+  };
+  const esc = (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
+  const runCollect = ({ rootScheme = 'normal', metaScheme = null, prefersDark = false } = {}) => {
+    let fill = [0, 0, 0, 0];
+    const ctx2d = {
+      clearRect() { fill = [0, 0, 0, 0]; },
+      set fillStyle(v) { fill = parse(v); },
+      fillRect() {},
+      getImageData() { return { data: fill }; },
+    };
+    const wrap = { nodeType: 1, localName: 'div', tagName: 'DIV', id: '', classList: ['hover:text-white', 'w-1/2'], parentElement: null, childNodes: [], querySelectorAll: () => [], closest: () => null };
+    const p = {
+      nodeType: 1, localName: 'p', tagName: 'P', id: ':r2:', classList: [], parentElement: wrap,
+      childNodes: [{ nodeType: 3, textContent: 'Dark mode text' }],
+      getClientRects: () => [{ width: 100, height: 20 }],
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20 }),
+      closest: () => null, querySelectorAll: () => [],
+    };
+    const docEl = { nodeType: 1, localName: 'html', tagName: 'HTML', id: '', classList: [], parentElement: null };
+    const saved = { document: globalThis.document, getComputedStyle: globalThis.getComputedStyle, matchMedia: globalThis.matchMedia, CSS: globalThis.CSS };
+    globalThis.CSS = { escape: esc };
+    globalThis.matchMedia = () => ({ matches: prefersDark });
+    globalThis.getComputedStyle = (el, pseudo) => {
+      if (pseudo) return { position: 'static', backgroundImage: 'none', content: 'none' };
+      if (el === docEl) return { colorScheme: rootScheme, backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', opacity: '1' };
+      return { visibility: 'visible', clip: 'auto', clipPath: 'none', color: 'rgb(255, 255, 255)', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', opacity: '1', fontSize: '16px', fontWeight: '400', position: 'static' };
+    };
+    globalThis.document = {
+      documentElement: docEl,
+      body: { querySelectorAll: () => [p] },
+      createElement: () => ({ width: 1, height: 1, getContext: () => ctx2d }),
+      querySelector: (s) => (s.includes('color-scheme') && metaScheme != null ? { getAttribute: () => metaScheme } : null),
+    };
+    try {
+      return plugin.collect();
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+  };
+  const darkOnly = runCollect({ rootScheme: 'dark', prefersDark: false });
+  assert.equal(darkOnly.elements[0].bg, '#121212');
+  assert.equal(darkOnly.elements[0].selector, 'p#\\:r2\\:');
+
+  const lightDarkOnDark = runCollect({ rootScheme: 'light dark', prefersDark: true });
+  assert.equal(lightDarkOnDark.elements[0].bg, '#121212');
+
+  const lightDarkOnLight = runCollect({ rootScheme: 'light dark', prefersDark: false });
+  assert.equal(lightDarkOnLight.elements[0].bg, '#ffffff');
+
+  const metaDark = runCollect({ rootScheme: 'normal', metaScheme: 'dark', prefersDark: false });
+  assert.equal(metaDark.elements[0].bg, '#121212');
+});

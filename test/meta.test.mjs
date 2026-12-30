@@ -152,3 +152,20 @@ test('form findings: subjects are the action without query and numbered for repe
   assert.deepEqual(subjects, ['http://s.test/post', 'http://s.test/post#2']);
   assertRuleIds(r.findings, 'meta');
 });
+
+test('collect: malformed percent-encoding in mailto: falls back to raw address without throwing URIError', () => {
+  const link = (href) => ({ getAttribute: (k) => (k === 'href' ? href : ''), rel: '' });
+  const links = [link('mailto:user%2Btag@example.com?subject=hi'), link('mailto:100%@example.com?subject=oops'), link('mailto:%ZZ@example.com')];
+  const saved = { document: globalThis.document, location: globalThis.location };
+  globalThis.location = { hostname: 's.test', href: 'https://s.test/' };
+  globalThis.document = {
+    querySelector: () => null, getElementsByTagName: () => [], baseURI: 'https://s.test/', title: 't', characterSet: 'UTF-8', doctype: null, compatMode: 'CSS1Compat',
+    documentElement: { getAttribute: () => null }, body: { innerText: '' },
+    querySelectorAll: (s) => (s === 'a[href]' ? links : []),
+  };
+  try {
+    assert.deepEqual(meta.collect().emails, ['user+tag@example.com', '100%@example.com', '%ZZ@example.com']);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});

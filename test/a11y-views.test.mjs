@@ -64,6 +64,9 @@ test('print: chrome, overlays, no print styles — category content', () => {
   assert.deepEqual(t(out), ['low:Navigation and site chrome still print', 'low:1 fixed or sticky overlays print over content', 'info:No print styles']);
   assert.ok(out.findings.every((f) => f.category === 'content'));
   assert.deepEqual(t(run({ print: { ...B, chrome: false } }, { css: { mediaFeatures: {}, media: { print: 1 } } })), []);
+  assert.deepEqual(t(run({ print: { ...B, chrome: false } }, { css: { mediaFeatures: {}, media: [['print', 1]] } })), [], 'array-tuple css.media from css.js');
+  assert.deepEqual(t(run({ print: { ...B, chrome: false } }, { css: { mediaFeatures: {}, media: [['only print and (color)', 2]] } })), [], 'media query containing print');
+  assert.deepEqual(t(run({ print: { ...B, chrome: false } }, { css: { mediaFeatures: {}, media: [['(min-width: 600px)', 2]] } })), ['info:No print styles']);
   assert.deepEqual(t(run({ print: { ...B, chrome: false } }, { prefs: { mediaPrint: true } })), []);
 });
 

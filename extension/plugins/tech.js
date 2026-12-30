@@ -4,7 +4,9 @@
 
 import { SIGNATURES, VERSION_RULES } from './tech-signatures.js';
 import { mainEntry, redirectChain, cookieNames, header, truncate, resourceType, bodyText, hostOf, originOf } from '../core/har-util.js';
-import { loadFingerprints, probeNeeds, match as matchFingerprints, DEFAULT_SOURCE } from './kb/fingerprints.js';
+import { loadFingerprints, probeNeeds, match as matchFingerprints, DEFAULT_SOURCE, MATCH_LIMITS } from './kb/fingerprints.js';
+
+const isOffline = (ctx) => Boolean(ctx?.offline || ctx?.options?.offline || ctx?.settings?.phases?.enrich === false);
 
 function probeCollect(args) {
   // Null-prototype maps: page-controlled names such as "constructor" or "__proto__" stay plain keys.
@@ -73,7 +75,9 @@ const BUILTIN_NEEDS = (() => {
 async function probeArgs(ctx) {
   if (!ctx.options.fingerprintDb) return BUILTIN_NEEDS;
   try {
-    const needs = probeNeeds(await loadFingerprints(ctx.fetch, ctx.options.fingerprintSource));
+    const db = await loadFingerprints(ctx.fetch, ctx.options.fingerprintSource, { offline: isOffline(ctx) });
+    if (!db) return BUILTIN_NEEDS;
+    const needs = probeNeeds(db);
     const seen = new Set(needs.dom.map((d) => d.sel));
     return {
       globals: [...new Set([...BUILTIN_NEEDS.globals, ...needs.globals])],
@@ -182,7 +186,7 @@ async function run(reading, ctx) {
   let dbError = null;
   if (ctx.options.fingerprintDb) {
     try {
-      db = await loadFingerprints(ctx.fetch, ctx.options.fingerprintSource);
+      db = await loadFingerprints(ctx.fetch, ctx.options.fingerprintSource, { offline: isOffline(ctx) });
     } catch (e) {
       dbError = String(e.message || e);
     }
@@ -195,12 +199,34 @@ async function run(reading, ctx) {
     const cookieValues = Object.create(null);
     for (const e of entries) for (const c of [...(e.request?.cookies || []), ...(e.response?.cookies || [])]) cookieValues[c.name] ??= c.value;
     const tls = reading.log._harplus.capture?.tls?.[originOf(main?.request?.url || '')];
+    const cssParts = [];
+    let cssLen = 0;
+    for (const e of entries) {
+      if (cssLen >= MATCH_LIMITS.maxCssChars) break;
+      if (resourceType(e) !== 'stylesheet') continue;
+      const text = bodyText(e);
+      if (!text) continue;
+      const part = text.slice(0, MATCH_LIMITS.maxCssChars - cssLen);
+      cssParts.push(part);
+      cssLen += part.length + 1;
+    }
+    const scriptBodies = [];
+    let scriptLen = 0;
+    for (const e of scripts) {
+      if (scriptLen >= MATCH_LIMITS.maxScriptChars) break;
+      const text = bodyText(e);
+      if (!text) continue;
+      const part = text.slice(0, Math.min(MATCH_LIMITS.maxPerScriptChars, MATCH_LIMITS.maxScriptChars - scriptLen));
+      if (!part) continue;
+      scriptBodies.push(part);
+      scriptLen += part.length;
+    }
     const hits = matchFingerprints(db, {
       url: ctx.target.finalUrl,
-      html: bodyText(main).slice(0, 800_000),
-      css: entries.filter((e) => resourceType(e) === 'stylesheet').map(bodyText).join('\n').slice(0, 600_000),
+      html: bodyText(main).slice(0, MATCH_LIMITS.maxHtmlChars),
+      css: cssParts.join('\n'),
       scriptSrc: [...new Set([...scripts.map((e) => e.request.url), ...(probe?.scripts || [])])],
-      scripts: scripts.map(bodyText).filter(Boolean),
+      scripts: scriptBodies,
       xhr: [...new Set(entries.filter((e) => resourceType(e) === 'xhr').map((e) => hostOf(e.request.url)))],
       certIssuer: tls?.issuer,
       headers,

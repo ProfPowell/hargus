@@ -280,7 +280,7 @@ test('tech: community fingerprint database (Wappalyzer format) merges with built
     'p.json': { PHP: { cats: [27], headers: { 'X-Powered-By': 'php/?([\\d.]+)?\\;version:\\1' } } },
     'a.json': { 'Apple Sign-in': { cats: [69], dom: { button: { text: 'Continue with Apple' } } }, Constructo: { cats: [1], meta: { constructor: 'zzz' } } },
   };
-  const routes = [[/raw\.githubusercontent\.com\/enthec\/webappanalyzer\/main\/src\/(?:technologies\/)?([\w.]+)$/, (u) => {
+  const routes = [[/raw\.githubusercontent\.com\/enthec\/webappanalyzer\/[0-9a-f]{7,40}\/src\/(?:technologies\/)?([\w.]+)$/, (u) => {
     const file = u.split('/').pop();
     return { body: db[file] || {} };
   }]];

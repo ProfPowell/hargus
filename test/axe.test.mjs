@@ -82,3 +82,44 @@ test('rule ids: a violation\'s id is its axe rule (one finding per rule); needs-
   assertRuleIds(r.findings.filter((f) => f.severity !== 'info'), 'axe');
   assert.equal(r.findings.at(-1).severity, 'info');
 });
+
+test('collect: population walks open Shadow DOM (nested) and accessible same-origin iframes, ignoring cross-origin iframes', async () => {
+  const mkRoot = (counts, children = []) => ({
+    querySelectorAll: (s) => {
+      if (s === '*') return children;
+      if (s === 'a[href]') return { length: counts.links || 0 };
+      if (s === 'img') return { length: counts.images || 0 };
+      if (s === 'input, select, textarea') return { length: counts.fields || 0 };
+      if (s.startsWith('button,')) return { length: counts.buttons || 0 };
+      return { length: counts.focusables || 0 };
+    },
+  });
+  const nestedShadow = mkRoot({ links: 2, images: 1, focusables: 2 });
+  const outerShadow = mkRoot({ links: 3, buttons: 2, focusables: 5 }, [{ localName: 'x-inner', shadowRoot: nestedShadow }]);
+  const frameShadow = mkRoot({ images: 4, fields: 1, focusables: 1 });
+  const sameOriginDoc = mkRoot({ links: 1, fields: 2, buttons: 1, focusables: 4 }, [{ localName: 'x-in-frame', shadowRoot: frameShadow }]);
+  const crossOriginFrame = { localName: 'iframe', get contentDocument() { throw new Error('SecurityError'); } };
+  const nullFrame = { localName: 'iframe', contentDocument: null };
+  const sameOriginFrame = { localName: 'iframe', contentDocument: sameOriginDoc };
+  const mainDoc = mkRoot({ links: 5, images: 2, fields: 1, buttons: 3, focusables: 10 }, [
+    { localName: 'x-outer', shadowRoot: outerShadow },
+    sameOriginFrame,
+    crossOriginFrame,
+    nullFrame,
+  ]);
+  const saved = { document: globalThis.document, axe: globalThis.axe };
+  globalThis.document = mainDoc;
+  globalThis.axe = { run: async () => ({ testEngine: { version: '4.10.0' }, passes: [], violations: [], incomplete: [], inapplicable: [] }) };
+  try {
+    const c = await axe.collect({});
+    assert.deepEqual(c.population, {
+      links: 5 + 3 + 2 + 1,
+      images: 2 + 1 + 4,
+      fields: 1 + 2 + 1,
+      buttons: 3 + 2 + 1,
+      focusables: 10 + 5 + 2 + 4 + 1,
+    });
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});

@@ -213,3 +213,28 @@ test('runs: a two-value CLS median carries no float noise anywhere', () => {
   assert.equal(r.summary.find((s) => s.label === 'CLS').value, '0.15');
   assert.match(r.findings.find((x) => /^Cumulative layout shift/.test(x.title)).title, /: 0\.15$/);
 });
+
+test('collect: clamps ttfb to >= 0 on prerendered pages and yields null on non-finite timings', async () => {
+  const runCollect = async (nav) => {
+    const saved = { document: globalThis.document, performance: globalThis.performance, PerformanceObserver: globalThis.PerformanceObserver };
+    globalThis.document = { visibilityState: 'visible', getElementsByTagName: () => [] };
+    globalThis.PerformanceObserver = class { observe() {} disconnect() {} };
+    globalThis.performance = {
+      getEntriesByName: () => [],
+      getEntriesByType: (type) => (type === 'navigation' ? (nav ? [nav] : []) : []),
+    };
+    try {
+      return await plugin.collect();
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+  };
+  const prerendered = await runCollect({ type: 'navigate', nextHopProtocol: 'h2', responseStart: 80, activationStart: 500, domInteractive: 100, domContentLoadedEventEnd: 200, loadEventEnd: 300, transferSize: 100, redirectCount: 0 });
+  assert.equal(prerendered.navigation.ttfb, 0);
+  const normal = await runCollect({ type: 'navigate', nextHopProtocol: 'h2', responseStart: 600, activationStart: 400, domInteractive: 100, domContentLoadedEventEnd: 200, loadEventEnd: 300, transferSize: 100, redirectCount: 0 });
+  assert.equal(normal.navigation.ttfb, 200);
+  const noAct = await runCollect({ type: 'navigate', nextHopProtocol: 'h2', responseStart: 250, domInteractive: 100, domContentLoadedEventEnd: 200, loadEventEnd: 300, transferSize: 100, redirectCount: 0 });
+  assert.equal(noAct.navigation.ttfb, 250);
+  const invalid = await runCollect({ type: 'navigate', nextHopProtocol: 'h2', responseStart: NaN, activationStart: 0, domInteractive: 100, domContentLoadedEventEnd: 200, loadEventEnd: 300, transferSize: 100, redirectCount: 0 });
+  assert.equal(invalid.navigation.ttfb, null);
+});

@@ -16,12 +16,13 @@ function collect() {
     if (el.checkVisibility) return el.checkVisibility({ visibilityProperty: true });
     return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   };
+  const esc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : String(s));
   const path = (el) => {
     const parts = [];
     for (let n = el; n && n.nodeType === 1 && parts.length < 4; n = n.parentElement) {
       let p = n.localName;
-      if (n.id) { parts.unshift(`${p}#${n.id}`); break; }
-      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).join('.')}`;
+      if (n.id) { parts.unshift(`${p}#${esc(n.id)}`); break; }
+      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).map(esc).join('.')}`;
       parts.unshift(p);
     }
     return parts.join(' > ');

@@ -14,12 +14,13 @@ import { PAGE_LEVEL, populationFor, withExtent } from '../core/extent.js';
 function collect(args = {}) {
   const $$ = (s) => [...document.querySelectorAll(s)];
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible' && !el.closest('[aria-hidden="true"], [hidden]');
+  const esc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : String(s));
   const path = (el) => {
     const parts = [];
     for (let n = el; n && n.nodeType === 1 && parts.length < 4; n = n.parentElement) {
       let p = n.localName;
-      if (n.id) { parts.unshift(`${p}#${n.id}`); break; }
-      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).join('.')}`;
+      if (n.id) { parts.unshift(`${p}#${esc(n.id)}`); break; }
+      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).map(esc).join('.')}`;
       parts.unshift(p);
     }
     return parts.join(' > ');
@@ -435,10 +436,13 @@ export function analyzeStructure(c, { mobile = false, focus, axe, keyboard, pop 
 const NAME_RULES = ['button-name', 'link-name', 'input-button-name', 'aria-command-name'];
 function collectArgs(ctx) {
   const axe = ctx.results?.axe;
-  const stops = ctx.har?.log?._harplus?.capture?.keyboard?.stops;
+  const kb = ctx.har?.log?._harplus?.capture?.keyboard;
+  const stops = Array.isArray(kb?.stops) ? kb.stops : [];
+  const bannerStops = Array.isArray(kb?.banner?.stops) ? kb.banner.stops : [];
+  const allStops = [...bannerStops, ...stops];
   const base = { vague: VAGUE_LINK_WORDS };
-  if (axe?.status !== 'ok' || !Array.isArray(stops)) return base;
-  const kbUnnamed = [...new Set(stops.filter((s) => !s.none && !String(s.name || '').trim()).map((s) => s.sel))];
+  if (axe?.status !== 'ok' || !allStops.length) return base;
+  const kbUnnamed = [...new Set(allStops.filter((s) => !s.none && !String(s.name || '').trim()).map((s) => s.sel).filter(Boolean))];
   const axeNameTargets = (axe.data?.violations || []).filter((v) => NAME_RULES.includes(v.id)).flatMap((v) => v.targets || v.samples?.map((x) => x.target) || []);
   return kbUnnamed.length && axeNameTargets.length ? { ...base, kbUnnamed, axeNameTargets } : base;
 }

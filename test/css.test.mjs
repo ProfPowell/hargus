@@ -124,3 +124,62 @@ test('render: a colour value with an image function never becomes a swatch fill 
   assert.match(s, /<i style="background:rgb\(1,2,3\)">/);
   for (const v of bad) assert.ok(s.includes(`</i>${v}</span>`), v);
 });
+
+test('collect: splitTop handles backslash-escaped quotes and lookup maps do not collide with Object.prototype', () => {
+  class FakeCSSStyleRule {
+    constructor(selectorText, cssText) {
+      this.selectorText = selectorText;
+      this.style = { cssText, getPropertyValue: () => '' };
+      this.cssRules = [];
+    }
+  }
+  const rules = [
+    new FakeCSSStyleRule('a[title="x\\"y,z"], b', 'content: "a\\"b;c"; color: red; content: "end\\\\"; display: block; content: \'it\\\'s;ok\'; margin: 0'),
+    new FakeCSSStyleRule('constructor', 'font-family: constructor, sans-serif; --constructor-fg: #111; --toString-bg: #222; constructor: valueOf'),
+    new FakeCSSStyleRule('constructor', 'font-family: toString; color: var(--constructor-fg)'),
+    new FakeCSSStyleRule('toString', 'font-size: toString'),
+    new FakeCSSStyleRule('toString', 'z-index: constructor'),
+  ];
+  const saved = {
+    document: globalThis.document, window: globalThis.window, CSSStyleRule: globalThis.CSSStyleRule,
+    CSSMediaRule: globalThis.CSSMediaRule, CSSSupportsRule: globalThis.CSSSupportsRule,
+    CSSFontFaceRule: globalThis.CSSFontFaceRule, CSSKeyframesRule: globalThis.CSSKeyframesRule,
+    CSSImportRule: globalThis.CSSImportRule, CSSPageRule: globalThis.CSSPageRule,
+  };
+  globalThis.window = {};
+  globalThis.CSSStyleRule = FakeCSSStyleRule;
+  globalThis.CSSMediaRule = class {};
+  globalThis.CSSSupportsRule = class {};
+  globalThis.CSSFontFaceRule = class {};
+  globalThis.CSSKeyframesRule = class {};
+  globalThis.CSSImportRule = class {};
+  globalThis.CSSPageRule = class {};
+  globalThis.document = {
+    styleSheets: [{ href: null, cssRules: rules, ownerNode: { textContent: 'x' }, media: { mediaText: '' }, disabled: false }],
+    adoptedStyleSheets: [],
+    querySelectorAll: () => [],
+  };
+  try {
+    const c = css.collect({ sheets: [] });
+    assert.deepEqual(c.errors, []);
+    // Selector split: a[title="x\"y,z"] + b (2), constructor (2), toString (2) = 6 selectors, 2 duplicates ('constructor', 'toString').
+    assert.equal(c.stats.selectors, 6);
+    assert.equal(c.stats.duplicateSelectors, 2);
+    // Declarations: 6 on rule 1 (escaped quotes did NOT split on ';' inside strings) + 4 + 2 + 1 + 1 = 14.
+    assert.equal(c.stats.declarations, 14);
+    assert.equal(c.usage.properties.content, 3);
+    assert.equal(c.usage.properties.color, 2);
+    assert.equal(c.usage.properties.display, 1);
+    assert.equal(c.usage.properties.margin, 1);
+    assert.equal(c.usage.properties.constructor, 1);
+    assert.deepEqual(c.usage.values.constructor, ['valueof']);
+    assert.ok(c.fontFamilies.some(([fam, n]) => fam === 'constructor' && n === 1));
+    assert.ok(c.fontFamilies.some(([fam, n]) => fam === 'toString' && n === 1));
+    assert.ok(c.fontSizes.some(([sz, n]) => sz === 'toString' && n === 1));
+    assert.ok(c.zIndex.some(([z, n]) => z === 'constructor' && n === 1));
+    assert.ok(c.custom.prefixes.some(([p, n]) => p === 'constructor' && n === 1));
+    assert.ok(c.custom.prefixes.some(([p, n]) => p === 'tostring' && n === 1));
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});

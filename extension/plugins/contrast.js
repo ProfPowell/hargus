@@ -21,16 +21,25 @@ function collect() {
   };
   const over = (t, b) => ({ r: t.r * t.a + b.r * (1 - t.a), g: t.g * t.a + b.g * (1 - t.a), b: t.b * t.a + b.b * (1 - t.a), a: 1 });
   const hex = (c) => `#${[c.r, c.g, c.b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('')}`;
+  const esc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : String(s));
   const path = (el) => {
     const parts = [];
     for (let n = el; n && n.nodeType === 1 && parts.length < 4; n = n.parentElement) {
       let p = n.localName;
-      if (n.id) { parts.unshift(`${p}#${n.id}`); break; }
-      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).join('.')}`;
+      if (n.id) { parts.unshift(`${p}#${esc(n.id)}`); break; }
+      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).map(esc).join('.')}`;
       parts.unshift(p);
     }
     return parts.join(' > ');
   };
+  const schemeMeta = document.querySelector('meta[name="color-scheme" i]')?.getAttribute('content') || '';
+  const rootScheme = getComputedStyle(document.documentElement).colorScheme || '';
+  const scheme = `${rootScheme} ${schemeMeta}`;
+  const hasDark = /\bdark\b/i.test(scheme);
+  const hasLight = /\blight\b/i.test(scheme);
+  const prefersDark = typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
+  // No opaque background up to html: the canvas shows, dark when dark color-scheme is active.
+  const canvasBase = hasDark && (prefersDark || !hasLight) ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
   const pseudoImage = (n) => ['::before', '::after'].some((p) => {
     const s = getComputedStyle(n, p);
     // Only an out-of-flow pseudo-element can sit over the text; in-flow bullets and icons sit beside it.
@@ -44,7 +53,7 @@ function collect() {
       const c = rgba(cs.backgroundColor);
       if (c.a > 0) { layers.push(c); if (c.a >= 1) break; }
     }
-    let base = { r: 255, g: 255, b: 255, a: 1 };
+    let base = { ...canvasBase };
     for (let i = layers.length - 1; i >= 0; i--) base = over(layers[i], base);
     return base;
   };

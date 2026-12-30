@@ -15,12 +15,13 @@ function collect(args = {}) {
   const $$ = (s) => [...document.querySelectorAll(s)];
   const text = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
   const byIds = (ids) => String(ids || '').split(/\s+/).filter(Boolean).map((id) => document.getElementById(id)).filter(Boolean);
+  const esc = (s) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(s) : String(s));
   const path = (el) => {
     const parts = [];
     for (let n = el; n && n.nodeType === 1 && parts.length < 3; n = n.parentElement) {
       let p = n.localName;
-      if (n.id) { parts.unshift(`${p}#${n.id}`); break; }
-      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).join('.')}`;
+      if (n.id) { parts.unshift(`${p}#${esc(n.id)}`); break; }
+      if (n.classList.length) p += `.${[...n.classList].slice(0, 2).map(esc).join('.')}`;
       parts.unshift(p);
     }
     return parts.join(' > ');
@@ -182,19 +183,21 @@ export function analyzeMap(c, { axe, results, keyboard } = {}) {
 
   const counts = Object.fromEntries(VERDICTS.map((v) => [v, images.filter((i) => i.verdict === v).length]));
   const flagged = images.length - counts.ok - counts['empty-decorative'];
+  const st = results?.['a11y-structure'];
+  const mapResults = Array.isArray(st?.findings)
+    ? { ...results, 'a11y-structure': { ...st, findings: st.findings.filter((f) => f.id !== 'bad-alt') } }
+    : (results || { axe });
   return {
-    data: { images, doc: c.doc || null, marks: marksFromResults(results || { axe }, { images, keyboard, boxes: c.boxes }), marksAmbiguous: Number(c.ambiguous) || 0, marksUnresolved: (Number(c.unresolved) || 0) + nestedTargets(results || { axe }) + unplacedStops(keyboard), imagesTruncated: Number(c.imagesTruncated) || 0, truncatedReason: c.truncatedReason || 'cap', truncatedExact: c.truncatedExact !== false, counts },
+    data: { images, doc: c.doc || null, marks: marksFromResults(mapResults, { images, keyboard, boxes: c.boxes }), marksAmbiguous: Number(c.ambiguous) || 0, marksUnresolved: (Number(c.unresolved) || 0) + nestedTargets(results || { axe }) + unplacedStops(keyboard), imagesTruncated: Number(c.imagesTruncated) || 0, truncatedReason: c.truncatedReason || 'cap', truncatedExact: c.truncatedExact !== false, counts },
     findings,
+    supersedes: ['a11y-structure:bad-alt'],
     summary: [{ label: 'Images', value: `${images.length}${flagged ? ` · ${flagged} to check` : ''}`, headline: true }],
   };
 }
 
 function run(reading, ctx) {
   if (!ctx.collected) ctx.skip('no page data');
-  // This panel's verdicts own alt quality, so the Structure check for unhelpful alt text (same images) steps aside.
-  // Structure runs first (its results feed the marks), so the finding is removed here, only once this plugin has run.
-  const st = ctx.results?.['a11y-structure'];
-  if (Array.isArray(st?.findings)) st.findings = st.findings.filter((f) => f.id !== 'bad-alt');
+  // This panel's verdicts own alt quality, so it supersedes a11y-structure:bad-alt via the result's `supersedes` list.
   return analyzeMap(ctx.collected, { axe: ctx.results?.axe, results: ctx.results || {}, keyboard: reading.log?._harplus?.capture?.keyboard });
 }
 

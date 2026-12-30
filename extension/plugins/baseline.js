@@ -6,21 +6,27 @@
 import { cachedJSON } from './kb/reference.js';
 import { resourceType, resHeader } from '../core/har-util.js';
 
-export const DEFAULT_DATA = 'https://cdn.jsdelivr.net/npm/web-features@3/data.json';
-const FALLBACK_DATA = 'https://unpkg.com/web-features@3/data.json';
+export const DEFAULT_DATA = 'https://cdn.jsdelivr.net/npm/web-features@3.50.0/data.json';
+const FALLBACK_DATA = 'https://unpkg.com/web-features@3.50.0/data.json';
+
+const isOffline = (ctx) => Boolean(ctx?.offline || ctx?.options?.offline || ctx?.settings?.phases?.enrich === false);
 
 let indexMemo = null;
 
-async function loadIndex(ctx) {
+async function loadIndex(ctx, { offline = false } = {}) {
   const url = ctx.options.dataUrl || DEFAULT_DATA;
   if (indexMemo?.url === url) return indexMemo;
   let data;
   try {
-    data = await cachedJSON(ctx.fetch, url);
+    data = await cachedJSON(ctx.fetch, url, { offline });
   } catch (e) {
     if (url !== DEFAULT_DATA) throw e;
-    data = await cachedJSON(ctx.fetch, FALLBACK_DATA);
+    data = await cachedJSON(ctx.fetch, FALLBACK_DATA, { offline });
   }
+  if (!data && offline && url === DEFAULT_DATA) {
+    data = await cachedJSON(ctx.fetch, FALLBACK_DATA, { offline: true });
+  }
+  if (!data) return null;
   const byKey = new Map();
   for (const [id, f] of Object.entries(data.features || {})) {
     if (f.kind && f.kind !== 'feature') continue;
@@ -94,7 +100,8 @@ export function candidateKeys(reading, results) {
 
 async function run(reading, ctx) {
   if (!ctx.results.css && !ctx.results.html && !ctx.results.javascript) ctx.skip('needs the HTML, CSS or JavaScript plugins');
-  const index = await loadIndex(ctx);
+  const index = await loadIndex(ctx, { offline: isOffline(ctx) });
+  if (!index) ctx.skip('offline mode — web-features dataset not cached');
   const keys = candidateKeys(reading, ctx.results);
   const found = new Map();
   for (const [key, sources] of keys) {
@@ -208,7 +215,10 @@ export default {
   description: 'Web platform features used by the page (HTML, CSS, JS, HTTP) with Baseline availability from the W3C web-features dataset.',
   disclosure: 'Downloads the web-features dataset (≈5 MB, weekly, cached) from jsDelivr. Nothing about the page is sent.',
   tags: ['composition', 'quality'],
-  options: [{ key: 'dataUrl', label: 'web-features data.json URL', type: 'text', default: DEFAULT_DATA }],
+  options: [
+    { key: 'dataUrl', label: 'web-features data.json URL', type: 'text', default: DEFAULT_DATA },
+    { key: 'offline', label: 'Offline only (use cached data, do not download)', type: 'checkbox', default: false },
+  ],
   timeoutMs: 60_000,
   run,
   render,

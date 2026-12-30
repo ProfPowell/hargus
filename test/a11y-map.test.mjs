@@ -187,3 +187,44 @@ test('rule ids: one finding per verdict, each a reference key, no subject', asyn
   assertRuleIds(r.findings, 'a11y-map');
   for (const f of r.findings) assert.ok(Object.hasOwn(REFERENCE, f.id), f.id);
 });
+
+test('supersedes a11y-structure:bad-alt without mutating ctx.results and omits bad-alt from marks', () => {
+  const st = { id: 'a11y-structure', status: 'ok', findings: [{ id: 'bad-alt', severity: 'low', title: '1 image with unhelpful alt text', evidence: 'img.a' }, { id: 'no-main', severity: 'low', title: 'No <main> landmark' }] };
+  const results = { 'a11y-structure': st };
+  const r = plugin.run({ log: { _harplus: {} } }, { collected: { images: [im({ sel: 'img.a' })], doc: { w: 1000, h: 4000 }, boxes: [['img.a', { x: 0, y: 0, w: 10, h: 10 }]] }, results });
+  assert.deepEqual(r.supersedes, ['a11y-structure:bad-alt']);
+  assert.deepEqual(st.findings.map((f) => f.id), ['bad-alt', 'no-main'], 'a11y-structure findings are not mutated');
+  assert.ok(!r.data.marks.some((m) => m.ruleId === 'bad-alt'), 'bad-alt does not leak into Page map marks');
+});
+
+test('collect: path() escapes React useId() ids and Tailwind class tokens with CSS.escape', () => {
+  const esc = (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
+  const mkEl = (tag, { id = '', classes = [], parent = null, alt = 'Photo' } = {}) => ({
+    nodeType: 1, localName: tag, tagName: tag.toUpperCase(), id, classList: classes, parentElement: parent,
+    currentSrc: '/a.png', childNodes: [],
+    getAttribute: (k) => (k === 'alt' ? alt : k === 'src' ? '/a.png' : null),
+    hasAttribute: (k) => k === 'alt',
+    closest: () => null, querySelector: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 40, height: 40 }),
+  });
+  const wrap = mkEl('div', { classes: ['hover:opacity-80', 'w-1/2'] });
+  const img1 = mkEl('img', { id: ':r0:', parent: wrap });
+  const img2 = mkEl('img', { classes: ['aspect-[4/3]'], parent: wrap });
+  const saved = { document: globalThis.document, CSS: globalThis.CSS, refBoxes: globalThis.refBoxes, scrollX: globalThis.scrollX, scrollY: globalThis.scrollY };
+  globalThis.CSS = { escape: esc };
+  globalThis.refBoxes = () => [];
+  globalThis.scrollX = 0; globalThis.scrollY = 0;
+  globalThis.document = {
+    documentElement: { scrollWidth: 1000, scrollHeight: 1000 },
+    body: { scrollWidth: 1000, scrollHeight: 1000 },
+    getElementById: () => null, querySelector: () => null,
+    querySelectorAll: (s) => (s.startsWith('img,') ? [img1, img2] : []),
+  };
+  try {
+    const c = plugin.collect({ sels: [] });
+    assert.equal(c.images[0].sel, 'img#\\:r0\\:');
+    assert.equal(c.images[1].sel, 'div.hover\\:opacity-80.w-1\\/2 > img.aspect-\\[4\\/3\\]');
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});

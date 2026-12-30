@@ -34,10 +34,24 @@ const quotePlaces = (examples) => (Array.isArray(examples) ? examples : []).filt
   .slice(0, MAX_PLACES).map((e) => ({ text: String(e) }));
 const sel = (x) => (typeof x === 'string' ? x : '');
 
-// HAR main document per spec 1.3.
+// HAR main document per spec 1.3. Skip 3xx redirect hops and prefer target.finalUrl over target.url.
 function mainDocument(reading, target = {}) {
   const docs = (reading?.log?.entries || []).filter((e) => resourceType(e) === 'document');
-  return docs.find((e) => e.request?.url && (e.request.url === target.finalUrl || e.request.url === target.url)) || docs[0] || null;
+  if (!docs.length) return null;
+  const finalUrl = target.finalUrl || reading?.log?._harplus?.target?.finalUrl;
+  const startUrl = target.url || reading?.log?._harplus?.target?.url;
+  const nonRedir = docs.filter((e) => !(e.response?.status >= 300 && e.response?.status < 400));
+  const lastMatch = (list, url) => {
+    if (!url) return null;
+    const m = list.filter((e) => e.request?.url === url);
+    return m.length ? m[m.length - 1] : null;
+  };
+  return lastMatch(nonRedir, finalUrl)
+    || lastMatch(nonRedir, startUrl)
+    || nonRedir.find((e) => (e.response?.status || 0) > 0)
+    || nonRedir[0]
+    || lastMatch(docs, finalUrl)
+    || docs[0];
 }
 
 function headerCharset(entry) {

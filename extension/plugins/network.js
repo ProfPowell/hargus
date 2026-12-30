@@ -15,7 +15,13 @@ function run(reading, ctx) {
   const site = ctx.target.site;
   const main = mainEntry(reading);
   const page = reading.log.pages.find((p) => p.id === main?.pageref) || reading.log.pages[0];
-  const t0 = Date.parse(page?.startedDateTime || entries[0].startedDateTime);
+  let t0 = Date.parse(page?.startedDateTime);
+  if (!Number.isFinite(t0)) {
+    for (const e of entries) {
+      const parsed = Date.parse(e.startedDateTime);
+      if (Number.isFinite(parsed)) { t0 = parsed; break; }
+    }
+  }
   const synthetic = entries.some((e) => e._synthetic);
 
   const byType = {}; const hosts = new Map(); const protocols = {};
@@ -45,8 +51,12 @@ function run(reading, ctx) {
     else if (e._error && !e._canceled) failed.push({ url, error: e._error, entry: i });
     if (status >= 300 && status < 400) redirects++;
     if (e._fromCache) cached++;
-    const start = Date.parse(e.startedDateTime) - t0;
-    span = Math.max(span, start + Math.max(0, e.time || 0));
+    if (Number.isFinite(t0)) {
+      const start = Date.parse(e.startedDateTime) - t0;
+      const dur = Math.max(0, Number.isFinite(Number(e.time)) ? Number(e.time) : 0);
+      const end = start + dur;
+      if (Number.isFinite(end)) span = Math.max(span, end);
+    }
 
     if (!synthetic && !e._fromCache && status === 200) {
       const mime = e.response.content?.mimeType || '';
@@ -61,7 +71,8 @@ function run(reading, ctx) {
 
   const bySize = [...entries].sort((a, b) => transferSize(b) - transferSize(a)).slice(0, 10)
     .map((e) => ({ url: e.request.url, type: resourceType(e), bytes: transferSize(e) }));
-  const bySpeed = [...entries].sort((a, b) => (b.time || 0) - (a.time || 0)).slice(0, 10)
+  const numTime = (e) => (Number.isFinite(Number(e.time)) ? Number(e.time) : 0);
+  const bySpeed = [...entries].sort((a, b) => numTime(b) - numTime(a)).slice(0, 10)
     .map((e) => ({ url: e.request.url, type: resourceType(e), time: e.time }));
   const hostList = [...hosts.values()].sort((a, b) => b.bytes - a.bytes);
   const thirdHosts = hostList.filter((h) => h.thirdParty);

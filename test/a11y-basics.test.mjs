@@ -79,3 +79,31 @@ test('rule ids: every check is its own id, the key of its reference entry; no su
     assert.equal(f.subject, undefined, f.id);
   }
 });
+
+test('collect: path() escapes React useId() ids and Tailwind class tokens with CSS.escape', () => {
+  const esc = (s) => String(s).replace(/([^a-zA-Z0-9_-])/g, '\\$1');
+  const mkEl = (tag, { id = '', classes = [], parent = null } = {}) => ({
+    nodeType: 1, localName: tag, tagName: tag.toUpperCase(), id, classList: classes, parentElement: parent,
+    outerHTML: `<${tag}>`, textContent: '',
+    getAttribute: () => null, hasAttribute: () => false, closest: () => null, matches: () => false,
+    querySelectorAll: () => [], checkVisibility: () => true, getClientRects: () => [{ width: 10, height: 10 }],
+  });
+  const wrapper = mkEl('div', { classes: ['hover:bg-red-500', 'w-1/2'] });
+  const btn = mkEl('button', { id: ':r0:', parent: wrapper });
+  const img = mkEl('img', { classes: ['md:w-[50%]'], parent: wrapper });
+  const saved = { document: globalThis.document, getComputedStyle: globalThis.getComputedStyle, CSS: globalThis.CSS, keyPath: globalThis.keyPath };
+  globalThis.CSS = { escape: esc };
+  globalThis.keyPath = () => 'k';
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible' });
+  globalThis.document = {
+    title: 'Ok', documentElement: { getAttribute: () => 'en' }, querySelector: () => null, getElementById: () => null,
+    querySelectorAll: (s) => (s === 'img:not([alt])' ? [img] : s.startsWith('button,') ? [btn] : []),
+  };
+  try {
+    const c = basics.collect();
+    assert.equal(c.rules.find((r) => r.id === 'button-name').samples[0].selector, 'button#\\:r0\\:');
+    assert.equal(c.rules.find((r) => r.id === 'image-alt').samples[0].selector, 'div.hover\\:bg-red-500.w-1\\/2 > img.md\\:w-\\[50\\%\\]');
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});

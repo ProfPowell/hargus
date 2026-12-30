@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import baseline from '../extension/plugins/baseline.js';
+import baseline, { DEFAULT_DATA } from '../extension/plugins/baseline.js';
 import { h } from '../extension/ui/render.js';
 import { createReading, makeTarget } from '../extension/core/harplus.js';
 import { runPlugins } from '../extension/core/plugin-host.js';
@@ -52,7 +52,7 @@ test('render: stats first count what the findings count; limited and newly open;
   assert.match(s, new RegExp(`<details class="disclosure"><summary>Widely available<span class="disclosure-meta">${widely.length} features</span>`));
   const inside = s.slice(s.indexOf('<summary>Widely available'));
   assert.doesNotMatch(inside, /<summary>\d+ more<\/summary>/, 'one fold, not two');
-  assert.match(s, /Baseline data: <a href="https:\/\/cdn\.jsdelivr\.net\/npm\/web-features@3\/data\.json"[^>]*><span class="url"/);
+  assert.match(s, /Baseline data: <a href="https:\/\/cdn\.jsdelivr\.net\/npm\/web-features@3\.50\.0\/data\.json"[^>]*><span class="url"/);
 });
 
 test('headline: Features detected reads on its own', async () => {
@@ -64,4 +64,63 @@ test('headline: Features detected reads on its own', async () => {
 test('rule ids: limited-availability and newly-available (info)', async () => {
   const r = await analyze();
   for (const f of r.findings) assert.ok(['limited-availability', 'newly-available'].includes(f.id), f.id);
+});
+
+test('DEFAULT_DATA is pinned to an immutable semver version', () => {
+  assert.match(DEFAULT_DATA, /\/web-features@\d+\.\d+\.\d+\/data\.json$/);
+});
+
+test('offline mode skips cleanly without hitting the network when uncached, and uses cached data when present', async () => {
+  const mkReading = () => {
+    const reading = createReading({ entries: [], target: makeTarget(S, 'S', S) });
+    reading.log._harplus.plugins.javascript = { id: 'javascript', status: 'ok', data: { apis: { 'api.IntersectionObserver': [`${S}a.js`] } } };
+    return reading;
+  };
+  let fetches = 0;
+  const failFetch = async () => { fetches++; throw new Error('network must not be called offline'); };
+
+  // Uncached URL + options.offline: skips cleanly without calling fetch.
+  const r1 = mkReading();
+  await runPlugins(r1, [baseline], {
+    phases: ['analyze'],
+    settings: { plugins: { baseline: { options: { offline: true, dataUrl: 'https://offline.test/wf-uncached-1.json' } } } },
+    fetch: failFetch,
+  });
+  assert.equal(fetches, 0);
+  assert.equal(r1.log._harplus.plugins.baseline.status, 'skipped');
+  assert.match(r1.log._harplus.plugins.baseline.error, /offline/i);
+
+  // Direct ctx.settings.phases.enrich === false also stays offline.
+  let skippedMsg = null;
+  await assert.rejects(
+    baseline.run(mkReading(), {
+      results: { javascript: { status: 'ok', data: { apis: {} } } },
+      options: { dataUrl: 'https://offline.test/wf-uncached-2.json' },
+      settings: { phases: { enrich: false } },
+      fetch: failFetch,
+      skip(m) { skippedMsg = m; throw new Error(m); },
+    }),
+    /offline/i,
+  );
+  assert.equal(fetches, 0);
+  assert.match(skippedMsg, /offline/i);
+
+  // Warm cache for a dedicated URL, then run offline without calling fetch.
+  const cachedUrl = 'https://offline.test/wf-cached.json';
+  const warm = mkReading();
+  await runPlugins(warm, [baseline], {
+    phases: ['analyze'],
+    settings: { plugins: { baseline: { options: { dataUrl: cachedUrl } } } },
+    fetch: mockFetch([[/wf-cached\.json/, { body: WF }]]),
+  });
+  assert.equal(warm.log._harplus.plugins.baseline.status, 'ok');
+
+  const r2 = mkReading();
+  await runPlugins(r2, [baseline], {
+    phases: ['analyze'],
+    settings: { plugins: { baseline: { options: { offline: true, dataUrl: cachedUrl } } } },
+    fetch: failFetch,
+  });
+  assert.equal(fetches, 0);
+  assert.equal(r2.log._harplus.plugins.baseline.status, 'ok');
 });
