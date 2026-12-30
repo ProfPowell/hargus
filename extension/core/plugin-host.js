@@ -39,6 +39,7 @@ export function pluginOptions(plugin, settings = {}) {
  *   inject(urls, world):       load vendor scripts into the page before collect (page phase)
  *   onProgress({ plugin, name, status })
  *   only:     [ids] run exactly these plugins, ignoring enabled flags
+ *   offline:  when true (or when settings.phases.enrich === false), ctx.offline is true
  *   timeoutMs default per-plugin timeout
  *   views:    Promise resolved once the reading has its views (optional)
  * }
@@ -237,6 +238,7 @@ function makeContext(plugin, reading, env, shared, signal, contacted) {
     target: reading.log._harplus.target || {},
     options: pluginOptions(plugin, settings),
     keys: settings.keys || {},
+    offline: Boolean(env.offline || settings.phases?.enrich === false),
     results: reading.log._harplus.plugins,
     probe: reading.log._harplus.probes?.[plugin.id],
     whois: env.whois,     // optional port-43 WHOIS (Node CLI only): (domain) => { text, server }

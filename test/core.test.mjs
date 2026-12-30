@@ -769,3 +769,14 @@ test('plugin host: fetch combines init.signal with plugin signal; probe timer cl
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+test('plugin host: ctx.offline reflects settings.phases.enrich === false or env.offline', async () => {
+  const seen = [];
+  const p = { id: 'p', name: 'P', phase: 'analyze', run: (r, ctx) => { seen.push(ctx.offline); return { data: { offline: ctx.offline } }; } };
+  const r = () => createReading({ target: makeTarget('https://example.com/') });
+  await runPlugins(r(), [p], { phases: ['analyze'] });
+  await runPlugins(r(), [p], { phases: ['analyze'], settings: { phases: { enrich: false } } });
+  await runPlugins(r(), [p], { phases: ['analyze'], settings: { phases: { enrich: true } }, offline: true });
+  await runPlugins(r(), [p], { phases: ['analyze'], settings: { phases: { enrich: true } } });
+  assert.deepEqual(seen, [false, true, true, false]);
+});
